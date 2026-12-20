@@ -23,14 +23,19 @@ struct LearningSnapshot: Sendable {
         await recover(acknowledge: false)
     }
     func recover(acknowledge: Bool = true) async {
-        let request = epoch
-        guard let url else { return }
-        do {
-            let snapshot = try await writer.loadLearning(url, recover: acknowledge)
-            guard epoch == request else { return }
-            state = snapshot.state; revision = snapshot.revision; blocked = snapshot.conflicted
-            error = blocked ? StudyFileError.conflict.localizedDescription : nil
-        } catch { if epoch == request { blocked = true; self.error = error.localizedDescription } }
+        let request = epoch, previous = tail
+        let task = Task { @MainActor [self] in
+            await previous?.value
+            guard epoch == request, let url else { return }
+            do {
+                let snapshot = try await writer.loadLearning(url, recover: acknowledge)
+                guard epoch == request else { return }
+                state = snapshot.state; revision = snapshot.revision; blocked = snapshot.conflicted
+                error = blocked ? StudyFileError.conflict.localizedDescription : nil
+            } catch { if epoch == request { blocked = true; self.error = error.localizedDescription } }
+        }
+        tail = task
+        await task.value
     }
     func change(ifCurrent: @escaping @MainActor () -> Bool,
                 _ edit: @escaping @MainActor (inout LearningState) throws -> Void) async throws {

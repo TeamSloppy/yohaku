@@ -24,6 +24,9 @@ struct StudyReminderTime: Equatable, Sendable {
 @MainActor @Observable final class StudyCompanion: NSObject, UNUserNotificationCenterDelegate {
     static let shared = StudyCompanion()
     nonisolated static let reminderID = "yohaku-study-daily"
+    var showsReading: Bool {
+        didSet { defaults.set(showsReading, forKey: "study-show-reading") }
+    }
     private(set) var enabled: Bool
     private(set) var time: StudyReminderTime
     private(set) var authorization: UNAuthorizationStatus = .notDetermined
@@ -32,11 +35,14 @@ struct StudyReminderTime: Equatable, Sendable {
     private(set) var error: String?
     private var hasCards = false
     private var lastSnapshot: StudyWidgetSnapshot?
+    private var reminderRefreshTask: Task<Void, Never>?
+    private var reminderRefreshRequested = false
     private let defaults: UserDefaults
     private let center = UNUserNotificationCenter.current()
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        showsReading = defaults.bool(forKey: "study-show-reading")
         enabled = defaults.object(forKey: "study-reminder-enabled") as? Bool ?? true
         time = StudyReminderTime(
             hour: defaults.object(forKey: "study-reminder-hour") as? Int ?? 10,
@@ -55,17 +61,29 @@ struct StudyReminderTime: Equatable, Sendable {
         return true
     }
 
-    func updateCards(_ cards: [Flashcard]) async {
+    func updateCards(_ cards: [Flashcard]) {
         // Unit/UI test vaults must not replace the user's widget or notification schedule.
         guard !ProcessInfo.processInfo.arguments.contains("--ui-testing"),
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         hasCards = !cards.isEmpty
-        let snapshot = StudyWidgetSnapshot(cards: cards.sorted { $0.id.uuidString < $1.id.uuidString }.map {
-            StudyWidgetCard(id: $0.id, japanese: $0.japanese, reading: $0.reading, translation: $0.translation,
-                            japaneseImage: Self.image($0.handwriting?.japanese),
-                            readingImage: Self.image($0.handwriting?.reading),
-                            translationImage: Self.image($0.handwriting?.translation))
-        })
+        updateWidget(cards)
+        scheduleReminderRefresh()
+    }
+
+    static func widgetSnapshot(_ cards: [Flashcard], showsReading: Bool) -> StudyWidgetSnapshot {
+        StudyWidgetSnapshot(cards: cards.sorted { $0.id.uuidString < $1.id.uuidString }.map {
+            let card = $0.forDisplay(showsReading: showsReading)
+            return StudyWidgetCard(id: card.id, japanese: card.japanese, reading: card.reading, translation: card.translation,
+                                   japaneseImage: image(card.handwriting?.japanese),
+                                   readingImage: image(card.handwriting?.reading),
+                                   translationImage: image(card.handwriting?.translation))
+        }, showsReading: showsReading)
+    }
+
+    func updateWidget(_ cards: [Flashcard]) {
+        guard !ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let snapshot = Self.widgetSnapshot(cards, showsReading: showsReading)
         if snapshot != lastSnapshot {
             do {
                 try StudyWidgetStorage.save(snapshot)
@@ -74,7 +92,19 @@ struct StudyReminderTime: Equatable, Sendable {
                 error = nil
             } catch { self.error = "Не удалось обновить виджет: \(error.localizedDescription)" }
         }
-        await reconcile(requestPermission: hasCards)
+    }
+
+    private func scheduleReminderRefresh() {
+        // A pending system permission prompt must not hold up the vault or card saves.
+        reminderRefreshRequested = true
+        guard reminderRefreshTask == nil else { return }
+        reminderRefreshTask = Task {
+            while reminderRefreshRequested {
+                reminderRefreshRequested = false
+                await reconcile(requestPermission: hasCards)
+            }
+            reminderRefreshTask = nil
+        }
     }
 
     func setEnabled(_ value: Bool) async {

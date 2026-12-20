@@ -4,6 +4,18 @@ public enum NoteLinks {
     public static func destinations(in text: String) -> [String] {
         matches(text).map { (text as NSString).substring(with: $0.range(at: 1)) }
     }
+    static func imagePaths(in text: String, source: String) -> Set<String> {
+        let value = text as NSString
+        return Set(matches(text).compactMap { match in
+            guard value.character(at: match.range.location) == 33,
+                  let path = resolve(value.substring(with: match.range(at: 1)), source: source)?.path,
+                  !path.split(separator: "/").contains(where: { $0.hasPrefix(".") || $0.hasSuffix(".studycanvas") }),
+                  ["png", "jpg", "jpeg", "heic", "webp", "gif", "tif", "tiff"].contains((path as NSString).pathExtension.lowercased())
+            else { return nil }
+            return path
+        })
+    }
+
     public static func resolve(_ destination: String, source: String) -> (path: String, fragment: String?)? {
         guard URLComponents(string: destination)?.scheme == nil, !destination.hasPrefix("/") else { return nil }
         let parts = destination.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)

@@ -53,8 +53,9 @@ struct CourseSessionView: View {
     @ViewBuilder private func activity(_ step: LearningStep, _ task: CourseTask, checkpoint: Bool) -> some View {
         switch task.phase {
         case .explanation:
-            Text(step.card.japanese).font(.system(size: 64))
-            Text(step.card.reading).font(.title)
+            StudyTypography.label(step.card.japanese, size: 64)
+            if task.glyph == nil { StudyReadingHint(card: step.card).id(step.id) }
+            else { Text(step.card.reading).font(.title) }
             Text(step.card.translation)
             Text(task.glyph == nil ? "Прочитайте слово и запомните значение." : "Посмотрите на форму. Далее — обводка, затем письмо по памяти.")
             Button("Продолжить") { submit(step, .remembered) }.buttonStyle(.borderedProminent).accessibilityIdentifier("course-next")
@@ -81,7 +82,7 @@ struct CourseSessionView: View {
                 Button("Не помню") { submit(step, .forgot) }.accessibilityIdentifier("course-forgot")
             }
         case .recognition, .production:
-            Text(task.phase == .recognition ? step.card.japanese : step.card.translation).font(.largeTitle).accessibilityIdentifier("course-prompt")
+            StudyTypography.label(task.phase == .recognition ? step.card.japanese : step.card.translation, size: 34).font(.largeTitle).accessibilityIdentifier("course-prompt")
             Text(task.phase == .recognition ? (task.glyph?.alphabet == nil ? "Введите изученное чтение каной" : "Введите звучание в ромадзи") : "Напишите изученное выражение по-японски")
             TextField("Ответ", text: $response).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
                 .autocorrectionDisabled().disabled(evaluation != nil).accessibilityIdentifier("course-response")
@@ -97,7 +98,7 @@ struct CourseSessionView: View {
             }
             Button("Не помню") { submit(step, .forgot) }.accessibilityIdentifier("course-forgot")
         case .reading:
-            Text(step.card.japanese).font(.title).accessibilityIdentifier("course-reading")
+            StudyTypography.label(step.card.japanese, size: 28).accessibilityIdentifier("course-reading")
             if readingRevealed { Text(step.card.translation) }
             else { Button("Показать перевод") { readingRevealed = true }.accessibilityIdentifier("course-reading-translation") }
             Button("Прочитано") { submit(step, .remembered) }.buttonStyle(.borderedProminent).accessibilityIdentifier("course-reading-next")

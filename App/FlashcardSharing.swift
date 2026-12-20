@@ -32,6 +32,9 @@ enum FlashcardSharing {
 
 struct FlashcardShareSheet: View {
     let card: Flashcard
+    private var sharedCard: Flashcard {
+        card.forDisplay(showsReading: StudyCompanion.shared.showsReading)
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var image: UIImage?
     @State private var renderingFinished = false
@@ -69,7 +72,7 @@ struct FlashcardShareSheet: View {
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("share-flashcard-image")
                     }
-                    if let text = FlashcardSharing.text(for: card) {
+                    if let text = FlashcardSharing.text(for: sharedCard) {
                         ShareLink(item: text) {
                             Label("Поделиться текстом", systemImage: "text.alignleft")
                                 .frame(maxWidth: .infinity)
@@ -88,8 +91,8 @@ struct FlashcardShareSheet: View {
                         .accessibilityIdentifier("close-flashcard-share")
                 }
             }
-            .task {
-                image = FlashcardSharing.image(for: card)
+            .task(id: StudyCompanion.shared.showsReading) {
+                image = FlashcardSharing.image(for: sharedCard)
                 renderingFinished = true
             }
         }
@@ -102,16 +105,16 @@ private struct FlashcardShareArtwork: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack {
-                Text("余白  Yohaku").font(.headline)
+                StudyTypography.label("余白  Yohaku").font(.headline)
                 Spacer()
                 Image(systemName: "rectangle.on.rectangle")
             }
             .foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 16) {
-                FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 180)
+                FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 180, japaneseSize: 44)
                     .font(.system(size: 44, weight: .medium))
                 if !card.reading.isEmpty || card.handwriting?.reading != nil {
-                    FlashcardFieldContent(text: card.reading, drawing: card.handwriting?.reading, maxHeight: 100)
+                    FlashcardFieldContent(text: card.reading, drawing: card.handwriting?.reading, maxHeight: 100, japaneseSize: 22)
                         .font(.title2).foregroundStyle(.secondary)
                 }
                 Divider()
@@ -135,7 +138,7 @@ private struct FlashcardShareArtwork: View {
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title).font(.caption.weight(.semibold)).foregroundStyle(Palette.accent)
-                Text(text).font(.title3)
+                StudyTypography.label(text, size: 20).font(.title3)
             }
         }
     }

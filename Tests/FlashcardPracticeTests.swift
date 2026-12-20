@@ -80,6 +80,61 @@ struct FlashcardPracticeTests {
         #expect(FlashcardStudySelection(scope: .new).cards(in: browse.exercises.map(\.card)).count == 2)
     }
 
+    @Test func manualChecksShuffleOnlyTheSelectedCardsAndChangeThePreviousOrder() {
+        let cards = [card("ねこ"), card("いぬ"), card("とり")]
+        let selected = cards.suffix(2).map { FlashcardStudyPrompt.kana.exercise(for: $0) }
+        var firstGenerator = SeededRandom(state: 41)
+        let first = FlashcardPracticeSession(shuffling: selected, avoiding: [], using: &firstGenerator)
+        var secondGenerator = SeededRandom(state: 41)
+        let second = FlashcardPracticeSession(shuffling: selected, avoiding: first.queue.map(\.id), using: &secondGenerator)
+        #expect(first.queue.map(\.id) == Array(second.queue.reversed()).map(\.id))
+        #expect(Set(second.queue.map(\.id)) == Set(selected.map(\.id)))
+        #expect(FlashcardBrowseSession(exercises: selected).current?.id == cards[1].id)
+    }
+
+    @Test func kanaChecksReadingsWithoutAcceptingKanjiOrRomaji() throws {
+        var word = card("お茶", translation: "чай")
+        word.reading = "おちゃ"
+        let kanji = try #require(FlashcardKanaQuestion(card: word))
+        #expect(kanji.prompt == "お茶")
+        #expect(kanji.matches(" ぉちゃ ") == false)
+        #expect(kanji.matches(" おちゃ "))
+        #expect(kanji.matches("ｵﾁｬ"))
+        #expect(!kanji.matches("お茶"))
+        #expect(!kanji.matches("ocha"))
+        #expect(!kanji.matches("おちゃabc"))
+
+        let katakana = try #require(FlashcardKanaQuestion(card: card("コーヒー", translation: "кофе")))
+        #expect(katakana.prompt == "кофе")
+        #expect(katakana.matches("こーひー"))
+        #expect(katakana.matches("ｺｰﾋｰ"))
+        #expect(FlashcardKanaQuestion(card: card("犬", translation: "собака")) == nil)
+        #expect(FlashcardKanaQuestion(card: card("いぬ", translation: "イヌ")) == nil)
+    }
+
+    @Test func guidedPracticeAlternatesQuestionTypesAndHandlesSmallDecks() throws {
+        let word = card("ここ", translation: "здесь")
+        let vocabulary = [word, card("そこ", translation: "там")]
+        let translation = FlashcardPracticeQuestion.make(for: word, mode: .guided, index: 0, vocabulary: vocabulary)
+        guard case .translation(let quiz) = translation else { Issue.record("Expected a translation question"); return }
+        #expect(quiz.correctAnswer == word.translation)
+
+        let assembly = FlashcardPracticeQuestion.make(for: word, mode: .guided, index: 1, vocabulary: vocabulary)
+        guard case .kanaTiles(let kana, let tiles) = assembly else { Issue.record("Expected a tile question"); return }
+        #expect(kana.letterCount == 2)
+        #expect(tiles.filter { $0 == "こ" }.count == 2)
+        #expect(Set(tiles).count == 4)
+        let typed = FlashcardPracticeQuestion.make(for: word, mode: .guided, index: 2, vocabulary: vocabulary)
+        guard case .kana(let question) = typed else { Issue.record("Expected a typed question"); return }
+        #expect(question.matches("ここ"))
+
+        let single = FlashcardPracticeQuestion.make(for: word, mode: .guided, index: 0, vocabulary: [word])
+        guard case .kanaTiles = single else { Issue.record("Expected a tile question for a one-card deck"); return }
+        let long = card("あいうえおかきくけこ", translation: "ряд знаков")
+        let longQuestion = FlashcardPracticeQuestion.make(for: long, mode: .guided, index: 1, vocabulary: [long])
+        guard case .kana = longQuestion else { Issue.record("Expected typed input for a long answer"); return }
+    }
+
     @Test func suppliedSelectionPreservesMoreThanTwentyAndResolvesOnlyCurrentIDs() {
         let cards = (0..<30).map { card("word-\($0)") }
         let supplied = cards.reversed().map { FlashcardExercise(card: $0, mode: .production) }

@@ -8,18 +8,22 @@ public actor VaultStore {
         var deletedAt: Date
     }
 
-    public let root: URL
+    public nonisolated let root: URL
     let knowledgeIndexDirectory: URL?
     var knowledgeState = KnowledgeVaultState()
     public private(set) var knowledgeError: String?
     func setKnowledgeError(_ message: String?) { knowledgeError = message }
-    private let fm = FileManager.default
+    let fm = FileManager.default
     let cloudFiles: any VaultCloudFileAccess
-    private var knownKinds: [String: DocumentKind] = [:]
+    var cloudOnlyPaths: Set<String> = []
+    var knownKinds: [String: DocumentKind] = [:]
+    private let allowsDrawingRecovery: Bool
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; return encoder
     }()
-    public init(root: URL, indexDirectory: URL? = nil, cloudFiles: any VaultCloudFileAccess = SystemVaultCloudFileAccess()) {
+    public init(root: URL, indexDirectory: URL? = nil, cloudFiles: any VaultCloudFileAccess = SystemVaultCloudFileAccess(),
+                allowsDrawingRecovery: Bool = true) {
+        self.allowsDrawingRecovery = allowsDrawingRecovery
         self.root = root.standardizedFileURL.resolvingSymlinksInPath()
         knowledgeIndexDirectory = indexDirectory
         self.cloudFiles = cloudFiles
@@ -31,12 +35,53 @@ public actor VaultStore {
         try fm.createDirectory(at: root.appendingPathComponent(".workspace/trash"), withIntermediateDirectories: true)
         try fm.createDirectory(at: deletionMarkersURL, withIntermediateDirectories: true)
     }
+    private var identifierURL: URL { root.appendingPathComponent(".workspace/vault-id") }
+
+    public func identifierForOpening(createIfMissing: Bool = true) async throws -> String {
+        let file = identifierURL
+        guard (try? cloudStatus(at: file).isAvailableLocally) == false else {
+            if createIfMissing { return try identifier() }
+            guard let identifier = try readIdentifier(at: file) else { throw CocoaError(.fileReadNoSuchFile) }
+            return identifier
+        }
+        try cloudFiles.requestDownload(at: file)
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while (try? cloudStatus(at: file).isAvailableLocally) != true {
+            guard clock.now < deadline else {
+                throw StudyError.modelUnavailable(String(localized: "Файл ещё загружается из iCloud. Проверьте подключение и повторите открытие."))
+            }
+            try await clock.sleep(for: .milliseconds(250))
+        }
+        guard let identifier = try readIdentifier(at: file) else { throw CocoaError(.fileReadCorruptFile) }
+        return identifier
+    }
+
     public func identifier() throws -> String {
-        let file = root.appendingPathComponent(".workspace/vault-id")
-        if let data = try? Data(contentsOf: file), let value = String(data: data, encoding: .utf8), UUID(uuidString: value) != nil { return value }
-        let value = UUID().uuidString
-        try Data(value.utf8).write(to: file, options: .atomic)
-        return value
+        let file = identifierURL
+        if let identifier = try readIdentifier(at: file) { return identifier }
+        return try coordinated(file, writing: true) { file in
+            if let identifier = try readIdentifier(at: file) { return identifier }
+            let value = UUID().uuidString
+            try Data(value.utf8).write(to: file, options: .atomic)
+            return value
+        }
+    }
+
+    private func readIdentifier(at file: URL) throws -> String? {
+        guard (try? cloudStatus(at: file).isAvailableLocally) != false else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        do {
+            let data = try Data(contentsOf: file)
+            guard let value = String(data: data, encoding: .utf8), UUID(uuidString: value) != nil else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return value
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            guard (try? cloudStatus(at: file).isAvailableLocally) != false else { throw error }
+            return nil
+        }
     }
 
     public func fileURL(_ path: String) throws -> URL {
@@ -49,11 +94,19 @@ public actor VaultStore {
 
     public func list() throws -> [VaultEntry] {
         try enforceDeletionMarkers()
+        return try listFiles()
+    }
+
+    func listFiles() throws -> [VaultEntry] {
         var entries: [VaultEntry] = []
         func visit(_ directory: URL, prefix: String) throws {
-            let children = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])
-            for url in children {
-                let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+            let children = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))
+            let byName = Dictionary(children.map { (SystemVaultCloudFileAccess.logicalURL(for: $0).lastPathComponent, $0) },
+                                    uniquingKeysWith: { first, second in first.lastPathComponent.hasPrefix(".") ? second : first })
+            for (name, item) in byName where !name.hasPrefix(".") {
+                let url = SystemVaultCloudFileAccess.logicalURL(for: item)
+                guard let values = try? item.resourceValues(forKeys: keys) else { continue }
                 guard values.isSymbolicLink != true else { continue }
                 let path = prefix + url.lastPathComponent
                 if url.pathExtension == "studycanvas" {
@@ -63,13 +116,38 @@ public actor VaultStore {
                     entries.append(.init(path: path, isDirectory: false, kind: kind))
                 } else if values.isDirectory == true {
                     entries.append(.init(path: path, isDirectory: true))
-                    try visit(url, prefix: path + "/")
+                    if (try? cloudFiles.status(at: url).isAvailableLocally) != false {
+                        do { try visit(url, prefix: path + "/") }
+                        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {}
+                    }
                 } else if url.pathExtension.lowercased() == "md" {
                     entries.append(.init(path: path, isDirectory: false, kind: .markdown))
                 }
             }
         }
         try visit(root, prefix: "")
+        var knownPaths = Set(entries.map(\.path))
+        for cloudPath in cloudOnlyPaths.sorted() {
+            var path = ""
+            let components = cloudPath.split(separator: "/")
+            for (index, component) in components.enumerated() {
+                guard !component.hasPrefix(".") else { break }
+                path += (path.isEmpty ? "" : "/") + component
+                let kind: DocumentKind?
+                switch (String(component) as NSString).pathExtension.lowercased() {
+                case "studycanvas": kind = knownKinds[path] ?? .notebook
+                case "md" where index == components.count - 1: kind = .markdown
+                default: kind = nil
+                }
+                if let kind {
+                    if knownPaths.insert(path).inserted { entries.append(.init(path: path, isDirectory: false, kind: kind)) }
+                    break
+                }
+                if index < components.count - 1, knownPaths.insert(path).inserted {
+                    entries.append(.init(path: path, isDirectory: true))
+                }
+            }
+        }
         return entries.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
@@ -89,7 +167,12 @@ public actor VaultStore {
             } else { content = try JSONDecoder().decode(DocumentContent.self, from: data) }
             guard content.schemaVersion == 1 else { throw StudyError.unsupportedVersion }
             knownKinds[path] = content.kind
-            let needsRepair = isMarkdown ? false : repairMissingDrawingAssets(in: &content, package: coordinatedURL)
+            if !allowsDrawingRecovery, !isMarkdown {
+                for name in content.referencedAssetNames {
+                    guard try hasReplicaFile(path + "/" + name) else { throw StudyError.missingPage }
+                }
+            }
+            let needsRepair = isMarkdown || !allowsDrawingRecovery ? false : repairMissingDrawingAssets(in: &content, package: coordinatedURL)
             return LoadedDocument(content: content, revision: digest(data + metadata), needsRepair: needsRepair)
         }
     }
@@ -313,19 +396,25 @@ public actor VaultStore {
 
     @discardableResult
     public func create(_ path: String, kind: DocumentKind, text: String = "") throws -> LoadedDocument {
+        var content = DocumentContent(kind: kind); content.markdown = text
+        return try create(path, content: content, assets: [:])
+    }
+
+    @discardableResult
+    public func create(_ path: String, content: DocumentContent, assets: [String: Data]) throws -> LoadedDocument {
         try enforceDeletionMarkers()
         let url = try fileURL(path)
-        guard url.pathExtension == kind.fileExtension else { throw StudyError.invalidPath }
+        guard url.pathExtension == content.kind.fileExtension else { throw StudyError.invalidPath }
+        guard !isReservedCloudPath(url), !fm.fileExists(atPath: url.path) else { throw StudyError.exists }
         try clearDeletionMarkers(overlapping: path)
-        guard !fm.fileExists(atPath: url.path) else { throw StudyError.exists }
-        var content = DocumentContent(kind: kind); content.markdown = text
-        return try save(path, content: content, expectedRevision: nil)
+        return try save(path, content: content, expectedRevision: nil, assets: assets)
     }
 
     /// Assets have unique immutable names. Only changed data is resident in memory.
     @discardableResult
     public func save(_ path: String, content: DocumentContent, expectedRevision: String?, assets: [String: Data] = [:]) throws -> LoadedDocument {
         let url = try fileURL(path)
+        if !fm.fileExists(atPath: url.path), isReservedCloudPath(url) { throw StudyError.staleRevision }
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let loaded = try coordinated(url, writing: true) { target in
             if fm.fileExists(atPath: target.path) {
@@ -381,6 +470,7 @@ public actor VaultStore {
     public func createFolder(_ path: String) throws {
         try enforceDeletionMarkers()
         let url = try fileURL(path)
+        guard !isReservedCloudPath(url) else { throw StudyError.exists }
         try clearDeletionMarkers(overlapping: path)
         guard !fm.fileExists(atPath: url.path) else { throw StudyError.exists }
         try coordinated(url, writing: true) { try fm.createDirectory(at: $0, withIntermediateDirectories: true) }
@@ -388,14 +478,10 @@ public actor VaultStore {
 
     /// Trash stays within the vault so accidental deletion can be recovered from Files.
     public func trash(_ path: String) throws {
-        let source = try fileURL(path)
-        let trash = root.appendingPathComponent(".workspace/trash/\(UUID().uuidString)")
-        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
-        let destination = trash.appendingPathComponent(source.lastPathComponent)
+        _ = try fileURL(path)
         try writeDeletionMarker(path)
         do {
-            discardCloudConflictVersions(at: source)
-            try coordinatedMove(from: source, to: destination)
+            try archiveTrashedItem(path)
         } catch {
             try? fm.removeItem(at: markerURL(for: path))
             throw error
@@ -407,7 +493,8 @@ public actor VaultStore {
         defer { knowledgeDidChange() }
         try enforceDeletionMarkers()
         let source = try fileURL(path), target = try fileURL(destination)
-        guard !destination.hasPrefix(path + "/"), !fm.fileExists(atPath: target.path) else { throw StudyError.exists }
+        guard !destination.hasPrefix(path + "/"), !fm.fileExists(atPath: target.path),
+              !isReservedCloudPath(target) else { throw StudyError.exists }
         try clearDeletionMarkers(overlapping: destination)
         let documents = try list().filter { !$0.isDirectory }
         var originals: [String: LoadedDocument] = [:]
@@ -437,8 +524,7 @@ public actor VaultStore {
                 }
             }
             if content != original.content || newPath != entry.path {
-                let revision = try load(newPath).revision
-                try save(newPath, content: content, expectedRevision: revision)
+                try save(newPath, content: content, expectedRevision: original.revision)
             }
         }
     }
@@ -572,9 +658,21 @@ public actor VaultStore {
     private func deletionMarkers() throws -> [(URL, DeletionMarker)] {
         guard fm.fileExists(atPath: deletionMarkersURL.path) else { return [] }
         return try fm.contentsOfDirectory(at: deletionMarkersURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]).compactMap { url in
+            guard (try? cloudFiles.status(at: url).isAvailableLocally) == true else { return nil }
             guard let data = try? Data(contentsOf: url), let marker = try? JSONDecoder().decode(DeletionMarker.self, from: data) else { return nil }
             return (url, marker)
         }
+    }
+
+    public func hasDeletionMarker(for path: String) throws -> Bool {
+        try deletionMarkers().contains { path == $0.1.path || path.hasPrefix($0.1.path + "/") }
+    }
+
+    /// Missing paths alone are not deletions. The caller must also have received
+    /// a deletion marker and prove this is still the paired revision.
+    public func archiveReplica(_ path: String, matching revision: String) throws {
+        guard try replicaDocument(path).revision == revision else { throw StudyError.staleRevision }
+        try trash(path)
     }
 
     private func clearDeletionMarkers(overlapping path: String) throws {
@@ -584,27 +682,27 @@ public actor VaultStore {
         }
     }
 
-    /// A deletion marker wins over a late iCloud download. The deleted item has
-    /// already been retained in `.workspace/trash`, so removing a resurrected
-    /// visible copy is both deterministic and recoverable.
+    /// iCloud can deliver a late copy with newer edits. Retain those bytes in
+    /// Trash as well as the original document.
     private func enforceDeletionMarkers() throws {
         for (_, marker) in try deletionMarkers() {
             let url = try fileURL(marker.path)
             guard fm.fileExists(atPath: url.path) else { continue }
-            discardCloudConflictVersions(at: url)
-            try coordinated(url, writing: true, options: .forDeleting) { try fm.removeItem(at: $0) }
+            guard (try? cloudStatus(at: url).isAvailableLocally) == true else { continue }
+            try archiveTrashedItem(marker.path)
         }
     }
 
-    private func discardCloudConflictVersions(at url: URL) {
-        for version in cloudConflictVersions(at: url) {
-            version.isResolved = true
-            try? version.remove()
-        }
-        try? NSFileVersion.removeOtherVersionsOfItem(at: url)
+    private func archiveTrashedItem(_ path: String) throws {
+        let source = try fileURL(path)
+        _ = try preserveCloudVersions(path)
+        let trash = root.appendingPathComponent(".workspace/trash/\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+        try coordinatedMove(from: source, to: trash.appendingPathComponent(source.lastPathComponent))
+        cloudOnlyPaths = cloudOnlyPaths.filter { $0 != path && !$0.hasPrefix(path + "/") }
     }
 
-    private func cloudConflictVersions(at url: URL) -> [NSFileVersion] {
+    func cloudConflictVersions(at url: URL) -> [NSFileVersion] {
         var versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? []
         for version in NSFileVersion.otherVersionsOfItem(at: url) ?? [] where version.isConflict && !versions.contains(version) {
             versions.append(version)
@@ -683,11 +781,11 @@ public actor VaultStore {
         }
         guard content.schemaVersion == 1 else { throw StudyError.unsupportedVersion }
         knownKinds[path] = content.kind
-        let needsRepair = url.pathExtension == "md" ? false : repairMissingDrawingAssets(in: &content, package: url)
+        let needsRepair = url.pathExtension == "md" || !allowsDrawingRecovery ? false : repairMissingDrawingAssets(in: &content, package: url)
         return .init(content: content, revision: digest(data + metadata), needsRepair: needsRepair)
     }
-    private func recordURL(_ path: String) -> URL { root.appendingPathComponent(".workspace/records/\(digest(Data(path.utf8))).json") }
-    private func markdownWithoutMetadata(_ path: String) -> DocumentContent {
+    func recordURL(_ path: String) -> URL { root.appendingPathComponent(".workspace/records/\(digest(Data(path.utf8))).json") }
+    func markdownWithoutMetadata(_ path: String) -> DocumentContent {
         var content = DocumentContent(kind: .markdown)
         let bytes = Array(SHA256.hash(data: Data(path.utf8)))
         content.id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
@@ -755,14 +853,14 @@ public actor VaultStore {
             }
         }
     }
-    private func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
-    private func safeAssetURL(package: URL, name: String) throws -> URL {
+    func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    func safeAssetURL(package: URL, name: String) throws -> URL {
         guard !name.hasPrefix("/"), !name.split(separator: "/").contains("..") else { throw StudyError.invalidPath }
         let url = package.appendingPathComponent(name).standardizedFileURL.resolvingSymlinksInPath()
         guard url.path.hasPrefix(package.path + "/") else { throw StudyError.invalidPath }
         return url
     }
-    private func coordinated<T>(
+    func coordinated<T>(
         _ url: URL,
         writing: Bool,
         options: NSFileCoordinator.WritingOptions = [],

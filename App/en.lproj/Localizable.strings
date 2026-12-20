@@ -98,6 +98,7 @@
 "Выделите фрагмент на листе или текст в заметке. Можно спросить о переводе, грамматике или новом слове." = "Select an area on the page or text in a note. You can ask for a translation, grammar help, or a new word.";
 "Выделенный фрагмент" = "Selected Content";
 "Задайте вопрос…" = "Ask a question…";
+"Вопрос на японском или английском…" = "Ask in Japanese or English…";
 "Отправить" = "Send";
 "Остановить" = "Stop";
 "Повторить последний вопрос" = "Repeat Last Question";
@@ -117,6 +118,11 @@
 "Где работает модель" = "Where the Model Runs";
 "Провайдер" = "Provider";
 "На устройстве · MLX" = "On Device · MLX";
+"На устройстве · Apple Intelligence" = "On Device · Apple Intelligence";
+"Готова к работе на устройстве" = "Ready to run on this device";
+"Текстовая модель с контекстом 4096 токенов. Подходит для коротких вопросов и небольших фрагментов заметок." = "Text model with a 4,096-token context window for short questions and note excerpts.";
+"Для запросов используйте японский или английский. Модель отвечает и переводит на английский." = "Ask in Japanese or English. Replies and translations are in English.";
+"Тема на японском или английском. Перевод карточек будет на английском." = "Enter a topic in Japanese or English. Card translations will be in English.";
 "OpenAI / совместимый API" = "OpenAI / Compatible API";
 "Сервер Sloppy" = "Sloppy Server";
 "Это устройство" = "This Device";
@@ -245,6 +251,10 @@
 "Не удалось открыть iCloud: %@. Yohaku продолжит работу локально." = "Could not open iCloud: %@. Yohaku will continue using on-device storage.";
 "Не удалось открыть iCloud: %@" = "Could not open iCloud: %@";
 "Использовать iCloud" = "Use iCloud";
+"Открываю iCloud…" = "Opening iCloud…";
+"Список файлов iCloud ещё недоступен. Повторите попытку." = "The iCloud file list is still unavailable. Try again.";
+"Открыть хранилище на устройстве" = "Open On-Device Vault";
+"В iCloud найдено другое хранилище. Выберите нужную папку." = "A different vault was found in iCloud. Choose the vault folder you want to open.";
 "Выбрать другую папку" = "Choose Another Folder";
 
 /* Additional interface copy */
@@ -390,6 +400,25 @@
 "Файл ещё загружается из iCloud. Проверьте подключение и повторите открытие." = "The file is still downloading from iCloud. Check your connection and try opening it again.";
 
 /* Configurable study sessions */
+"Карточки" = "Cards";
+"Кана" = "Kana";
+"Тренировка" = "Drills";
+"Выберите перевод. Для quiz нужны слова с текстом и хотя бы два разных перевода." = "Choose the translation. Quiz requires text cards with at least two different translations.";
+"Введите ответ хираганой или катаканой по написанию слова или его переводу." = "Type the answer in hiragana or katakana using the written word or its translation.";
+"Выбирайте перевод, вводите чтение и собирайте слова из знаков каны." = "Choose translations, type readings, and build words from kana tiles.";
+"Нет подходящих карточек" = "No Eligible Cards";
+"Добавьте к карточкам чтение хираганой или катаканой." = "Add hiragana or katakana readings to your cards.";
+"Добавьте чтение каной или карточки с разными переводами." = "Add kana readings or cards with different translations.";
+"Выберите перевод" = "Choose the Translation";
+"Напишите слово каной" = "Write the Word in Kana";
+"Соберите слово из знаков" = "Build the Word from Tiles";
+"Введите каной" = "Type in Kana";
+"Используйте хирагану или катакану." = "Use hiragana or katakana.";
+"Ваш ответ" = "Your Answer";
+"Ваш ответ: %@" = "Your answer: %@";
+"Убрать знак из ответа" = "Remove this tile from the answer";
+"Не знаю" = "I Don't Know";
+"Проверить" = "Check";
 "Только новые" = "New Words Only";
 "Все слова" = "All Words";
 "К повторению" = "Due for Review";
@@ -399,6 +428,7 @@
 "Настроить практику" = "Set Up Practice";
 "Знакомство со словами" = "Learn the Words";
 "Слов в сессии: %lld · ответов: %lld" = "Words in Session: %lld · Answers: %lld";
+"Не удалось сохранить ответ на устройстве. Можно продолжить занятие." = "Your answer could not be saved on this device. You can continue studying.";
 "Выбрать другие слова" = "Choose Other Words";
 "Какие слова" = "Words to Study";
 "Новые — слова, на которые вы ещё не отвечали. Просмотр карточек не меняет прогресс." = "New words have no recorded answers yet. Browsing cards does not change your progress.";
@@ -428,3 +458,106 @@
 "Перейти к проверке" = "Test These Words";
 "Выберите слова и диапазон, полистайте карточки и проверьте себя без подсказок." = "Choose words and a range, browse the cards, and test yourself without hints.";
 "Новые или все слова · свой диапазон · без лимита в 20 слов" = "New or all words · Your own range · No 20-word limit";
+
+"Слова на Apple TV" = "Words on Apple TV";
+"Для записи в альбом нужен полный доступ к «Фото»." = "Full access to Photos is required to save cards in an album.";
+"Повторить экспорт" = "Retry Export";
+"Экспорт включён для другого хранилища." = "Export is enabled for another vault.";
+"Не удалось записать карточки в альбом «Yohaku — Words»." = "Couldn't save word cards to the Yohaku — Words album.";
+"Включите «Фото iCloud» и выберите альбом «Yohaku — Words» в приложении «Фото» на Apple TV. Затем нажмите «Установить как заставку»." = "Turn on iCloud Photos and choose Yohaku — Words in the Photos app on Apple TV. Then select Set as Screen Saver.";
+"Добавляет 10 последних слов из текущего хранилища, затем автоматически сохраняет новые слова в альбом «Yohaku — Words»." = "Adds your 10 most recent words from this vault and automatically saves new words to the Yohaku — Words album.";
+
+
+/* Reading, study shelf and writing practice */
+"Показывать транскрипцию" = "Show readings";
+"Чтение слов" = "Word Readings";
+"Влияет на словарь, повторение, виджет и фото карточек. Если выключить, чтение можно открыть для одного слова. Упражнения на кану останутся доступны." = "Applies to vocabulary, reviews, widgets and card images. When off, reveal the reading for one word at a time. Kana exercises are still available.";
+"Показать чтение" = "Show reading";
+"Словарь" = "Vocabulary";
+"Первое слово" = "Your first word";
+"На сегодня всё повторено" = "All caught up for today";
+"Запишите слово и перевод или выберите отрывок из книги. Карточки появятся в вашем первом занятии." = "Add a word and its meaning or choose a book excerpt to build your first lesson.";
+"Пока нет слов к повторению. Добавьте новые или выберите занятие по курсу." = "No words are due. Add new ones or continue the course.";
+"Добавить слово" = "Add a word";
+"Карточек: %lld · к повторению: %lld" = "%lld cards · %lld due";
+"По теме" = "By topic";
+"Все записи" = "All notes";
+"Книги и записи" = "Books and Notes";
+"Название или папка" = "Title or folder";
+"Добавить книгу PDF" = "Import a PDF book";
+"Новая тетрадь" = "New notebook";
+"PDF, тетради и заметки" = "PDFs, notebooks and notes";
+"Мои записи" = "My notes";
+"Настройки" = "Settings";
+"Откройте запись и нажмите на стопку карточек со звёздами. Проверьте фрагмент перед отправкой модели." = "Open a note and tap the card stack with sparkles. Review the excerpt before sending it to the model.";
+"Повторить слова из записи · %lld" = "Review words from this note · %lld";
+"Проверить предложения · %lld" = "Review suggestions · %lld";
+"Добавить слово со страницы" = "Add a word from this page";
+"Не удалось открыть PDF" = "Could not open PDF";
+"Не удалось открыть запись" = "Could not open note";
+"Не удалось открыть PDF. Проверьте доступ и защиту от копирования." = "Could not open the PDF. Check file access and copy restrictions.";
+"Тетрадь из PDF" = "PDF notebook";
+"Такая тетрадь уже есть. Измените название." = "This notebook already exists. Choose another name.";
+"Страниц в книге" = "Pages in book";
+"С первой страницы" = "First page";
+"По страницу" = "Last page";
+"От" = "From";
+"До" = "To";
+"Выберите до %lld страниц за раз. Они сохранятся как изображения в папке «Книги». На них можно писать и выделять фрагменты для карточек." = "Select up to %lld pages at a time. Pages are saved as images in the Книги folder. Write on them or select excerpts for flashcards.";
+"Импорт книги" = "Import book";
+"Страница %lld" = "Page %lld";
+"Письмо по памяти" = "Write from memory";
+"Ответы" = "Answers";
+"Название тетради" = "Notebook title";
+"Поиск по словарю" = "Search vocabulary";
+"Напишите слова по переводу. В конце тетради будут страницы с ответами. Прогресс повторения не изменится." = "Write the words from their meanings. Check the answer pages at the end. This does not change your review history.";
+"Выбрано: %lld" = "Selected: %lld";
+"Прописи из словаря" = "Vocabulary workbook";
+"Распознать японский на устройстве" = "Recognize Japanese on this device";
+"Передать изображение модели для распознавания" = "Send image to model for recognition";
+"Проверьте распознанный текст или введите свой" = "Review recognized text or enter your own";
+"При создании карточек модель получит текст фрагмента. Проверьте цитаты и перевод перед добавлением." = "To create cards, the model will receive the excerpt text. Verify quotes and translations before adding cards.";
+"Не удалось распознать текст. Выберите меньшую область или введите текст вручную." = "Could not recognize text. Select a smaller area or enter the text manually.";
+"Текст не найден. Попробуйте выделить одну строку или введите её вручную." = "No text found. Select a single line or enter it manually.";
+"Тема обрабатывается на устройстве." = "The topic is processed on this device.";
+"Тема будет отправлена выбранной модели на сервере." = "The topic will be sent to the selected model on the server.";
+"Знак каны" = "Kana character";
+"Составлять фразы на сервере автоматически" = "Automatically generate phrases on the server";
+"При открытии занятия выбранная модель получит знакомые слова, их чтения и переводы. Остальные упражнения работают без этой отправки." = "When you open a lesson, the selected model receives familiar words, readings and translations. Other exercises work without sending this data.";
+"Прописи" = "Workbook";
+"Назад" = "Back";
+"Дальше" = "Next";
+"Время для японского" = "Time for Japanese";
+"Личное занятие из ваших записей." = "A lesson drawn from your notes.";
+"Курс японского" = "Japanese course";
+"Ещё попрактиковаться" = "More practice";
+"Понемногу, каждый день." = "A little every day.";
+
+
+/* Offline preparation and notebook controls */
+"Можно заниматься без сети" = "Ready to study offline";
+"Подготовка к занятию" = "Prepare for class";
+"Загружено документов" = "Documents downloaded";
+"Что доступно без сети" = "Available offline";
+"Словарь и прогресс на устройстве" = "Vocabulary and progress are on this device";
+"Словарь или прогресс ещё загружаются" = "Vocabulary or progress is still downloading";
+"На устройстве хранится отдельная копия. Сохранённые изменения отправятся в iCloud, когда снова будет связь и Yohaku открыт." = "A separate copy is stored on this device. Open Yohaku after reconnecting to send your changes to iCloud.";
+"Скачать для занятий" = "Download for class";
+"Есть изменения для отправки в iCloud" = "Changes are waiting to sync to iCloud";
+"Без интернета" = "Available offline";
+"Нужно скачать" = "Download required";
+"Две версии" = "Two versions";
+"Скачивается" = "Downloading";
+"Открываю…" = "Opening…";
+"Только письмо" = "Writing focus";
+"Рисовать пальцем" = "Draw with finger";
+"Вернуть инструменты" = "Show tools";
+"Настройки страницы" = "Page settings";
+"Повторить загрузку" = "Retry loading";
+"Выберите объект" = "Select an object";
+"Обведите фрагмент на странице" = "Select a region on the page";
+"Увеличить" = "Enlarge";
+"Уменьшить" = "Shrink";
+"Загрузка рукописи" = "Loading handwriting";
+"Этой записи ещё нет на устройстве. Подключитесь к сети и нажмите «Скачать для занятий»." = "This note is not on this device yet. Reconnect and tap Download for class.";
+"Откройте «Сегодня» и нажмите «Скачать для занятий». Дождитесь отметки «Можно заниматься без сети». Эта копия останется в Yohaku, даже если iCloud выгрузит оригинал." = "Open Today and tap Download for class. Wait for Ready to study offline. Yohaku will keep this copy even if iCloud removes the local original.";

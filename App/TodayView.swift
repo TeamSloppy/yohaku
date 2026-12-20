@@ -5,6 +5,10 @@ struct TodayView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("allow-remote-daily-phrases") private var remotePhrases = false
+    @State private var newWord: FlashcardDraft?
+    @State private var showGenerator = false
+    @State private var showMaterials = false
     @State private var preview = DailyLessonPlan()
     @State private var launch: Launch?
     @State private var notice: String?
@@ -44,18 +48,21 @@ struct TodayView: View {
                             Button("Попробовать снова") { preparePhrases(retry: true) }.accessibilityIdentifier("phrase-retry")
                         }
                     }
+                    if workspace.isUsingICloud { OfflineReadinessView(workspace: workspace) }
                     lessonContent
                     if workspace.dailyLessonVaultReady {
-                        CourseEntry(workspace: workspace)
-                        ExtraPracticeEntry(workspace: workspace)
+                        resources(roomy: roomy)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) { practices }.fixedSize()
+                            VStack(alignment: .leading, spacing: 12) { practices }
+                        }
                     }
                     if available, active == nil, workspace.materials.completedLesson(on: clock) == nil, !preview.items.isEmpty {
                         selection
                     }
-                    resources(roomy: roomy)
                     Spacer(minLength: 12)
                     if !typeSize.isAccessibilitySize { VStack(spacing: 6) {
-                        Text("少しずつ、毎日。").font(.system(.title3, design: .serif)).foregroundStyle(Palette.accent)
+                        StudyTypography.label("少しずつ、毎日。", size: 20).foregroundStyle(Palette.accent)
                             .accessibilityHidden(true)
                         Text("Понемногу, каждый день.").font(.caption).foregroundStyle(TodayColors.secondary)
                     }.frame(maxWidth: .infinity).padding(.top, 4) }
@@ -70,11 +77,23 @@ struct TodayView: View {
         }
         .navigationTitle("Сегодня")
         .toolbarBackground(Palette.background, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Настройки", systemImage: "slider.horizontal.3") { workspace.showSettings = true }
+                    .accessibilityIdentifier("today-settings")
+            }
+        }
+        .sheet(item: $newWord) { FlashcardEditorSheet(editor: $0, store: cards) }
+        .sheet(isPresented: $showGenerator) { FlashcardGeneratorSheet(workspace: workspace) }
+        .sheet(isPresented: $showMaterials) { StudyMaterialLibrarySheet(workspace: workspace) }
         .fullScreenCover(item: $launch) { value in
             DailyLessonStudyView(workspace: workspace, lessonID: value.id, context: value.context)
         }
         .onAppear { visible = true; refresh(); preparePhrases() }
         .onDisappear { visible = false; workspace.skipAutomaticPhrases() }
+        .onChange(of: workspace.showSettings) { _, showing in
+            if !showing { preparePhrases() }
+        }
         .onChange(of: workspace.dailyLessonDuration) { _, _ in refresh() }
         .onChange(of: cards.cards) { _, _ in refresh(); preparePhrases() }
         .onChange(of: workspace.agent.running) { _, running in if !running { preparePhrases() } }
@@ -92,8 +111,9 @@ struct TodayView: View {
     }
 
 
-    private var empty: Bool {
-        available && active == nil && workspace.materials.completedLesson(on: clock) == nil && preview.items.isEmpty
+    @ViewBuilder private var practices: some View {
+        CourseEntry(workspace: workspace)
+        ExtraPracticeEntry(workspace: workspace)
     }
 
     private func heading(roomy: Bool) -> some View {
@@ -143,22 +163,16 @@ struct TodayView: View {
 
     private var emptyLesson: some View {
         TodayPanel(tinted: true) {
-            if !typeSize.isAccessibilitySize {
-                Label(cards.cards.isEmpty ? "ЧИСТЫЙ ЛИСТ" : "МОЖНО НЕ СПЕШИТЬ", systemImage: cards.cards.isEmpty ? "leaf" : "sun.max")
-                    .font(.caption.weight(.semibold)).tracking(1.2).foregroundStyle(Palette.accent)
-            }
-            Text(typeSize.isAccessibilitySize ? (cards.cards.isEmpty ? "Ваша практика" : "На сегодня всё") : (cards.cards.isEmpty ? "Здесь начнётся\nваша практика" : "На сегодня\nвсё спокойно"))
-                .font(.system(.title, design: .serif, weight: .medium)).fixedSize(horizontal: false, vertical: true)
-            Text(typeSize.isAccessibilitySize
-                 ? (cards.cards.isEmpty ? "Выберите запись, чтобы подготовить карточки для занятия." : "Повторения появятся позже. Пока можно позаниматься в библиотеке.")
-                 : (cards.cards.isEmpty
-                    ? "Выберите запись и подготовьте из неё карточки. Из сохранённых слов здесь сложится ваше личное занятие."
-                    : "Повторения появятся, когда придёт время. А пока можно вернуться к записям или попрактиковаться в библиотеке."))
-                .font(.body).foregroundStyle(TodayColors.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(cards.cards.isEmpty ? "Первое слово" : "На сегодня всё повторено")
+                .font(.system(.title, design: .serif, weight: .medium))
+            Text(cards.cards.isEmpty
+                 ? "Запишите слово и перевод или выберите отрывок из книги. Карточки появятся в вашем первом занятии."
+                 : "Пока нет слов к повторению. Добавьте новые или выберите занятие по курсу.")
+                .foregroundStyle(TodayColors.secondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("today-empty")
-            Button { dismiss() } label: {
-                HStack { Text("Выбрать запись"); Spacer(); Image(systemName: "arrow.up.right") }
-            }.buttonStyle(TodayPrimaryButtonStyle()).padding(.top, 8).accessibilityIdentifier("today-source")
+            Button { newWord = FlashcardDraft() } label: {
+                HStack { Label("Добавить слово", systemImage: "plus"); Spacer(); Image(systemName: "arrow.right") }
+            }.buttonStyle(TodayPrimaryButtonStyle()).accessibilityIdentifier("today-add-word")
         }
     }
 
@@ -233,7 +247,7 @@ struct TodayView: View {
                         Text(String(format: "%02d", index + 1)).font(.caption.monospacedDigit()).foregroundStyle(Palette.accent)
                             .padding(.top, 6).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 6) {
-                            FlashcardFieldContent(text: item.exercise.card.japanese, drawing: item.exercise.card.handwriting?.japanese, maxHeight: 60)
+                            FlashcardFieldContent(text: item.exercise.card.japanese, drawing: item.exercise.card.handwriting?.japanese, maxHeight: 60, japaneseSize: 20)
                                 .font(.title3.weight(.medium))
                             Text(item.reason).font(.caption).foregroundStyle(TodayColors.secondary)
                             if let path = item.exercise.card.sourcePath {
@@ -252,25 +266,52 @@ struct TodayView: View {
     }
 
     private func resources(roomy: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Ваши материалы").font(.headline)
-            let layout = roomy && !empty ? AnyLayout(HStackLayout(alignment: .top, spacing: 14)) : AnyLayout(VStackLayout(spacing: 14))
+        VStack(alignment: .leading, spacing: 12) {
+            let layout = roomy ? AnyLayout(HStackLayout(alignment: .top, spacing: 14)) : AnyLayout(VStackLayout(spacing: 10))
+            let due = cards.dueCards.count
+            let waiting = workspace.materials.records.filter { $0.disposition == .pending }.count
             layout {
-                NavigationLink { FlashcardsView(workspace: workspace) } label: {
-                    TodayResourceLabel(title: "Открыть библиотеку", subtitle: "Все карточки и свободная практика", symbol: "rectangle.stack")
+                NavigationLink(value: StudyDestination.library) {
+                    TodayResourceLabel(title: String(localized: "Словарь"),
+                        subtitle: String(localized: "Карточек: \(cards.cards.count) · к повторению: \(due)"), symbol: "rectangle.stack")
                 }.buttonStyle(.plain).accessibilityIdentifier("today-library")
-                if !empty {
-                    Button { dismiss() } label: {
-                        TodayResourceLabel(title: "Выбрать запись", subtitle: "Найти слова для нового занятия", symbol: "square.and.pencil")
-                    }.buttonStyle(.plain).accessibilityIdentifier("today-source")
-                }
+                NavigationLink(value: StudyDestination.shelf) {
+                    TodayResourceLabel(title: String(localized: "Книги и записи"),
+                        subtitle: String(localized: "PDF, тетради и заметки"), symbol: "books.vertical")
+                }.buttonStyle(.plain).accessibilityIdentifier("today-shelf")
             }
+            if waiting > 0 {
+                Button("Проверить предложения · \(waiting)", systemImage: "tray") { showMaterials = true }
+                    .accessibilityIdentifier("today-pending-materials")
+            }
+            let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 18))
+            actions {
+                if !cards.cards.isEmpty {
+                    Button("Слово", systemImage: "plus") { newWord = FlashcardDraft() }
+                        .accessibilityIdentifier("today-add-word")
+                }
+                Button("По теме", systemImage: "sparkles") { showGenerator = true }
+                    .accessibilityIdentifier("today-generate")
+                Button("Все записи", systemImage: "folder") { dismiss() }
+                    .accessibilityIdentifier("today-source")
+            }.font(.subheadline.weight(.medium)).buttonStyle(.borderless).controlSize(.large)
         }
     }
 
     private func preparePhrases(retry: Bool = false) {
-        guard visible, phase == .active else { return }
-        Task { await workspace.prepareAutomaticPhrases(retry: retry) }
+        guard visible, phase == .active, !workspace.showSettings else { return }
+        Task {
+            let config = workspace.agent.configuration
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--phrase-practice-fixture") {
+                await workspace.prepareAutomaticPhrases(retry: retry)
+                return
+            }
+            #endif
+            guard config.runsOnDevice || remotePhrases else { return }
+            if config.provider == .apple && workspace.agent.appleModelUnavailableReason != nil { return }
+            await workspace.prepareAutomaticPhrases(retry: retry)
+        }
     }
 
     private func refresh() {

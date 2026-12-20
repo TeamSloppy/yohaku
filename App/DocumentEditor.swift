@@ -10,6 +10,8 @@ struct DocumentEditor: View {
     @Bindable var workspace: WorkspaceModel
     @State private var pageID: UUID?
     @State private var handle = CanvasHandle()
+    @AppStorage("notebook-finger-input") private var drawWithFinger = UIDevice.current.userInterfaceIdiom == .phone
+    @State private var focusWriting = false
     @State private var selecting = false
     @State private var selectingStudy = false
     @State private var studyPreparationError: String?
@@ -44,7 +46,15 @@ struct DocumentEditor: View {
                                 guard let path = session.conflictPath else { return }
                                 Task { do { try await session.useDiskVersion(); await workspace.refresh(); await workspace.open(path) } catch { session.error = error.localizedDescription } }
                             }
-                        } else { Button("Повторить сохранение") { Task { await session.save() } } }
+                        } else if session.isDirty {
+                            Button("Повторить сохранение") { Task { await session.save() } }
+                        } else {
+                            Button("Повторить загрузку") {
+                                session.error = nil
+                                handle.surface?.updateContent()
+                                Task { await session.refresh() }
+                            }
+                        }
                     }.font(.caption)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.08))
             }
@@ -54,18 +64,18 @@ struct DocumentEditor: View {
                                onLink: { workspace.openLink($0, source: session.path) }, entries: workspace.entries)
                 .padding(.horizontal, 20).background(Palette.surface)
             } else if let page {
+                writingTools
                 canvasEditor(page)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            editorToolbar
-                .padding(.trailing, 16 + editorToolbarPageStripOffset)
-                .padding(.bottom, 16)
-                .animation(.easeOut(duration: 0.2), value: editorToolbarPageStripOffset)
+            if session.content.kind == .markdown {
+                editorToolbar.padding(16)
+            }
         }
         .onAppear { pageID = tabIndex.flatMap { workspace.tabs[$0].pageID } ?? session.content.pages.first?.id }
-        .onDisappear { recognitionPreparation?.cancel(); Task { await session.save() } }
-        .onChange(of: pageStripVisible) { _, _ in temporaryPageStripVisible = false }
+        .onDisappear { handle.surface?.finish(); recognitionPreparation?.cancel(); Task { await session.save() } }
+        .onChange(of: pageStripVisible) { _, _ in temporaryPageStripVisible = false; focusWriting = false }
         .onChange(of: session.content.pages.map(\.id)) { _, _ in workspace.invalidateSourceNavigation() }
         .onChange(of: session.isDirty) { _, dirty in
             if !dirty && !workspace.query.isEmpty { workspace.search() }
@@ -110,102 +120,160 @@ struct DocumentEditor: View {
             HandwritingRecognitionView(request: request, session: session, workspace: workspace)
         }
     }
+    private func toolIcon(_ symbol: String, active: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .frame(width: 44, height: 44)
+            .foregroundStyle(active ? Color.white : Palette.accent)
+            .background(active ? Palette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 13))
+            .contentShape(Rectangle())
+    }
+
+    private var writingTools: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button {
+                    handle.surface?.finish()
+                    moving = false
+                    selectingStudy = false
+                    selecting = false
+                    focusWriting.toggle()
+                } label: { toolIcon(focusWriting ? "arrow.down.right.and.arrow.up.left" : "pencil.tip", active: focusWriting) }
+                .accessibilityLabel(focusWriting ? "Вернуть инструменты" : "Только письмо")
+                .accessibilityIdentifier("notebook-focus")
+                Button { handle.undo() } label: { toolIcon("arrow.uturn.backward") }.accessibilityLabel("Отменить")
+                Button { handle.redo() } label: { toolIcon("arrow.uturn.forward") }.accessibilityLabel("Повторить")
+                Spacer(minLength: 0)
+                if focusWriting {
+                    if let page, let index = session.content.pages.firstIndex(where: { $0.id == page.id }) {
+                        Text("\(index + 1) / \(session.content.pages.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                } else {
+                    studyTools
+                }
+                Menu {
+                    #if !targetEnvironment(macCatalyst)
+                    Toggle("Рисовать пальцем", systemImage: "hand.draw", isOn: $drawWithFinger)
+                        .accessibilityIdentifier("notebook-finger-input")
+                    #endif
+                    Button("Бумага", systemImage: "square.grid.3x3") { paperSettings = true }
+                    Button("Объекты", systemImage: "square.on.circle") { moving.toggle(); selecting = false }
+                    Button(session.content.kind == .infinity ? "К последней записи" : "К началу", systemImage: "scope") { handle.home() }
+                    Divider()
+                    attachmentTools
+                    Button("Экспорт страницы", systemImage: "square.and.arrow.up") {
+                        guard let page else { return }
+                        handle.surface?.finish()
+                        Task { do { exported = ExportedImage(image: try await CanvasRenderer.image(session: session, pageID: page.id)) } catch { session.error = error.localizedDescription } }
+                    }
+                } label: { toolIcon("ellipsis.circle", active: moving) }
+                .accessibilityLabel("Настройки страницы").accessibilityIdentifier("notebook-actions")
+            }
+            .padding(.horizontal, 4)
+            .font(.body.weight(.medium))
+            if selecting || moving {
+                HStack {
+                    Text(moving ? "Выберите объект" : "Обведите фрагмент на странице").font(.caption)
+                    Spacer()
+                    if moving {
+                        Button { handle.resizeSelected(by: 1.15) } label: { toolIcon("plus.magnifyingglass") }.accessibilityLabel("Увеличить")
+                        Button { handle.resizeSelected(by: 0.85) } label: { toolIcon("minus.magnifyingglass") }.accessibilityLabel("Уменьшить")
+                        Button { handle.removeSelected() } label: { toolIcon("trash") }.accessibilityLabel("Удалить")
+                    }
+                    Button("Готово") { selecting = false; moving = false; selectingStudy = false }.frame(minHeight: 44)
+                }.padding(.horizontal, 12).background(Palette.accent.opacity(0.06))
+            }
+            Divider()
+        }
+        .background(Palette.surface)
+    }
+
+    @ViewBuilder private var studyTools: some View {
+        Menu {
+            if session.content.kind == .notebook {
+                Button("Текущая страница") { if let page { prepareCanvasStudy(pageID: page.id, region: nil) } }
+                    .accessibilityIdentifier("prepare-canvas-page")
+            }
+            Button("Добавить слово со страницы", systemImage: "rectangle.stack.badge.plus") {
+                studyDraft = FlashcardDraft(source: StudySource(path: session.path, pageID: page?.id))
+            }.accessibilityIdentifier("add-page-word")
+            Button("Выделить область") { selectingStudy = true; selecting = true; moving = false }
+                .accessibilityIdentifier("prepare-canvas-region")
+        } label: { toolIcon("sparkles.rectangle.stack", active: selectingStudy && selecting) }
+            .accessibilityLabel("Подготовить материалы").accessibilityIdentifier("prepare-canvas-study")
+        Menu {
+            Button("Распознать текущую страницу") { prepareRecognition(region: nil) }
+                .disabled(session.content.kind == .infinity)
+            Button("Распознать выбранную область") { prepareRecognition(region: selectedRecognitionRegion) }
+                .disabled(selectedRecognitionRegion == nil)
+            if session.content.kind == .infinity { Text("На бесконечном холсте выберите область.") }
+        } label: { toolIcon("text.viewfinder") }
+            .accessibilityLabel("Распознать рукопись")
+            .accessibilityIdentifier("handwriting-recognition-menu")
+        Button { selectingStudy = false; selecting.toggle(); moving = false } label: { toolIcon("sparkles", active: selecting && !selectingStudy) }
+            .accessibilityLabel("Спросить о фрагменте")
+            .foregroundStyle(selecting ? .orange : Palette.accent).accessibilityIdentifier("select-region")
+    }
+
     private var editorToolbar: some View {
         VStack(spacing: 14) {
-            if session.content.kind != .markdown {
-                Menu {
-                    if session.content.kind == .notebook {
-                        Button("Текущая страница") { if let page { prepareCanvasStudy(pageID: page.id, region: nil) } }
-                            .accessibilityIdentifier("prepare-canvas-page")
-                    }
-                    Button("Выделить область") { selectingStudy = true; selecting = true; moving = false }
-                        .accessibilityIdentifier("prepare-canvas-region")
-                } label: { Image(systemName: "sparkles.rectangle.stack") }
-                    .accessibilityLabel("Подготовить материалы").accessibilityIdentifier("prepare-canvas-study")
-                Menu {
-                    Button("Распознать текущую страницу") { prepareRecognition(region: nil) }
-                        .disabled(session.content.kind == .infinity)
-                    Button("Распознать выбранную область") { prepareRecognition(region: selectedRecognitionRegion) }
-                        .disabled(selectedRecognitionRegion == nil)
-                    if session.content.kind == .infinity { Text("На бесконечном холсте выберите область.") }
-                } label: { Image(systemName: "text.viewfinder") }
-                    .accessibilityLabel("Распознать рукопись")
-                    .accessibilityIdentifier("handwriting-recognition-menu")
-                Button { selectingStudy = false; selecting.toggle(); moving = false } label: { Image(systemName: "sparkles") }
-                    .accessibilityLabel("Спросить о фрагменте")
-                    .foregroundStyle(selecting ? .orange : Palette.accent).accessibilityIdentifier("select-region")
-                Button { moving.toggle(); selecting = false } label: { Image(systemName: moving ? "cursorarrow.motionlines" : "square.on.circle") }.accessibilityLabel("Объекты")
-                if moving {
-                    Button { handle.resizeSelected(by: 1.15) } label: { Image(systemName: "plus.magnifyingglass") }
-                    Button { handle.resizeSelected(by: 0.85) } label: { Image(systemName: "minus.magnifyingglass") }
-                    Button { handle.removeSelected() } label: { Image(systemName: "trash") }
-                }
-                Button { handle.undo() } label: { Image(systemName: "arrow.uturn.backward") }.accessibilityLabel("Отменить")
-                Button { handle.redo() } label: { Image(systemName: "arrow.uturn.forward") }.accessibilityLabel("Повторить")
-                Button { paperSettings = true } label: { Image(systemName: "square.grid.3x3") }.accessibilityLabel("Бумага")
-                Button { handle.home() } label: { Image(systemName: "scope") }
-                    .accessibilityLabel(session.content.kind == .infinity ? "К последней записи" : "К началу")
-            } else {
-                Button { sourceMode.toggle() } label: {
-                    Image(systemName: sourceMode ? "chevron.left.forwardslash.chevron.right" : "textformat")
-                }
-                .accessibilityLabel(sourceMode ? "Исходник" : "Live Preview")
-                .accessibilityIdentifier("toggle-markdown-source-mode")
-                Button {
-                    studyDraft = FlashcardDraft(
-                        japanese: selectedText,
-                        source: StudySource(path: session.path, excerpt: selectedText)
-                    )
-                } label: { Image(systemName: "rectangle.stack.badge.plus") }
-                    .accessibilityLabel("Добавить в изучение")
-                    .accessibilityIdentifier("add-selection-to-study")
-                    .disabled(selectedText.isEmpty)
-                Button {
-                    Task {
-                        do { markdownStudySource = try await workspace.prepareMarkdownStudy(session) }
-                        catch { session.error = error.localizedDescription }
-                    }
-                } label: { Image(systemName: "sparkles.rectangle.stack") }
-                    .accessibilityLabel("Подготовить материалы")
-                    .accessibilityIdentifier("prepare-markdown-study")
-                Button { workspace.ask(SourceContext(path: session.path, text: selectedText)) } label: { Image(systemName: "sparkles") }
-                    .accessibilityLabel("Спросить о тексте")
-                    .disabled(selectedText.isEmpty)
+            Button { sourceMode.toggle() } label: {
+                Image(systemName: sourceMode ? "chevron.left.forwardslash.chevron.right" : "textformat")
             }
+            .accessibilityLabel(sourceMode ? "Исходник" : "Live Preview")
+            .accessibilityIdentifier("toggle-markdown-source-mode")
+            Button {
+                studyDraft = FlashcardDraft(
+                    japanese: selectedText,
+                    source: StudySource(path: session.path, excerpt: selectedText)
+                )
+            } label: { Image(systemName: "rectangle.stack.badge.plus") }
+                .accessibilityLabel("Добавить в изучение")
+                .accessibilityIdentifier("add-selection-to-study")
+                .disabled(selectedText.isEmpty)
+            Button {
+                Task {
+                    do { markdownStudySource = try await workspace.prepareMarkdownStudy(session) }
+                    catch { session.error = error.localizedDescription }
+                }
+            } label: { Image(systemName: "sparkles.rectangle.stack") }
+                .accessibilityLabel("Подготовить материалы")
+                .accessibilityIdentifier("prepare-markdown-study")
+            Button { workspace.ask(SourceContext(path: session.path, text: selectedText)) } label: { Image(systemName: "sparkles") }
+                .accessibilityLabel("Спросить о тексте")
+                .disabled(selectedText.isEmpty)
             Divider().frame(width: 24)
-            Menu {
-                if workspace.backlinks.isEmpty { Text("Обратных ссылок пока нет") }
-                ForEach(workspace.backlinks) { entry in
-                    Button(entry.title) { Task { await workspace.open(entry.path) } }
-                }
-            } label: {
-                Image(systemName: "link")
-            }
-            .accessibilityLabel("Связи")
-            .accessibilityIdentifier("document-backlinks")
-            Menu {
-                Button("Из Files", systemImage: "folder") { importImage = true }
-                Button("Из буфера", systemImage: "doc.on.clipboard") {
-                    if let data = UIPasteboard.general.image?.pngData() { Task { await addImage(data) } }
-                    else { session.error = "В буфере обмена нет изображения." }
-                }
-                Button("Текстовая карточка", systemImage: "text.bubble") { cardKind = .text }
-                Button("Ссылка / заметка", systemImage: "link") { cardKind = .link }
-            } label: { Image(systemName: "plus.circle") }.accessibilityLabel("Добавить вложение")
-            PhotosPicker(selection: $photo, matching: .images) { Image(systemName: "photo") }.accessibilityLabel("Фото")
-            if session.content.kind != .markdown {
-                Button {
-                    guard let page else { return }
-                    Task { do { exported = ExportedImage(image: try await CanvasRenderer.image(session: session, pageID: page.id)) } catch { session.error = error.localizedDescription } }
-                } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Экспорт страницы")
-            }
+            attachmentTools
         }
         .font(.body)
         .padding(.vertical, 16)
         .frame(width: 52)
         .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.45), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+    }
+
+    @ViewBuilder private var attachmentTools: some View {
+        Menu {
+            if workspace.backlinks.isEmpty { Text("Обратных ссылок пока нет") }
+            ForEach(workspace.backlinks) { entry in
+                Button(entry.title) { Task { await workspace.open(entry.path) } }
+            }
+        } label: {
+            Label("Связи", systemImage: "link")
+                .labelStyle(.iconOnly)
+        }
+        .accessibilityLabel("Связи")
+        .accessibilityIdentifier("document-backlinks")
+        Menu {
+            Button("Из Files", systemImage: "folder") { importImage = true }
+            Button("Из буфера", systemImage: "doc.on.clipboard") {
+                if let data = UIPasteboard.general.image?.pngData() { Task { await addImage(data) } }
+                else { session.error = "В буфере обмена нет изображения." }
+            }
+            Button("Текстовая карточка", systemImage: "text.bubble") { cardKind = .text }
+            Button("Ссылка / заметка", systemImage: "link") { cardKind = .link }
+        } label: { Label("Добавить вложение", systemImage: "plus.circle").labelStyle(.iconOnly) }.accessibilityLabel("Добавить вложение")
+        PhotosPicker(selection: $photo, matching: .images) { Label("Фото", systemImage: "photo") }
+            .labelStyle(.iconOnly).accessibilityLabel("Фото")
     }
     private func prepareCanvasStudy(pageID: UUID, region: Rect?) {
         handle.surface?.finish()
@@ -234,15 +302,10 @@ struct DocumentEditor: View {
             recognition = .init(source: source, revision: session.content.contentRevision, store: store)
         }
     }
-    private var editorToolbarPageStripOffset: CGFloat {
-        guard session.content.kind == .notebook,
-              pageStripVisible || temporaryPageStripVisible else { return 0 }
-        return 82
-    }
     private func canvasEditor(_ page: CanvasPage) -> some View {
         ZStack(alignment: .trailing) {
             HStack(spacing: 0) {
-                PencilSurface(session: session, pageID: page.id, selecting: selecting, movingObjects: moving, handle: handle,
+                PencilSurface(session: session, pageID: page.id, selecting: selecting, movingObjects: moving, handle: handle, drawWithFinger: drawWithFinger,
                               position: tabIndex.flatMap { workspace.tabs[$0].pagePositions?[page.id.uuidString] } ?? .init(),
                               navigation: sourceNavigation,
                               onNavigationApplied: { id in Task { @MainActor in
@@ -264,13 +327,13 @@ struct DocumentEditor: View {
                               onOpenLink: { workspace.openLink($0, source: session.path) })
                     .disabled(paperSettings || cardKind != nil || importImage || exported != nil || studyDraft != nil || markdownStudySource != nil || recognition != nil)
                     .id(page.id)
-                if session.content.kind == .notebook && pageStripVisible {
+                if session.content.kind == .notebook && pageStripVisible && !focusWriting {
                     Divider()
                     pageStrip.frame(width: 82)
                 }
             }
 
-            if session.content.kind == .notebook && !pageStripVisible {
+            if session.content.kind == .notebook && (!pageStripVisible || focusWriting) {
                 if temporaryPageStripVisible {
                     Color.black.opacity(0.001)
                         .contentShape(Rectangle())  
@@ -310,7 +373,7 @@ struct DocumentEditor: View {
     }
     private var pageStrip: some View {
         ScrollView {
-            VStack(spacing: 16) {
+            LazyVStack(spacing: 16) {
                 ForEach(Array(session.content.pages.enumerated()), id: \.element.id) { index, page in
                     Button {
                         handle.surface?.finish()
@@ -375,8 +438,14 @@ private struct PageThumbnail: View {
     @State private var image: UIImage?
     var body: some View {
         Group { if let image { Image(uiImage: image).resizable().scaledToFit() } else { Color(uiColor: UIColor(hex: page.paper.background)) } }
-            .task(id: "\(page.drawingFile ?? "")\(page.objects)\(page.paper)") {
-                image = try? await CanvasRenderer.image(session: session, pageID: page.id, scale: 0.2)
+            .task(id: page) {
+                // Yield to the canvas while writing. Cancel superseded thumbnails.
+                do {
+                    try await Task.sleep(for: .milliseconds(image == nil ? 100 : 420))
+                    let preview = try await CanvasRenderer.image(session: session, pageID: page.id, scale: 0.2)
+                    try Task.checkCancellation()
+                    image = preview
+                } catch { return }
             }
     }
 }

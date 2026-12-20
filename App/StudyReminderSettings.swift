@@ -14,6 +14,7 @@ struct StudyReminderSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                StudyReadingSettings()
                 Section {
                     Toggle("Напоминать о повторении", isOn: Binding(
                         get: { companion.enabled },
@@ -41,7 +42,7 @@ struct StudyReminderSettings: View {
                 }
                 Section("Виджет «Слово на час»") {
                     Label("Новое слово каждый час", systemImage: "clock")
-                    Text("Добавьте виджет Yohaku через меню виджетов на домашнем экране. Он показывает слово, чтение и перевод из текущего хранилища, включая рукописные карточки.")
+                    Text("Добавьте виджет Yohaku через меню виджетов на домашнем экране. Он показывает слово и перевод из текущего хранилища, включая рукописные карточки.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 if let error = companion.error {

@@ -164,7 +164,7 @@ import StudyCore
             return true
         } catch { fail(error, request: request); return false }
     }
-    func refreshSources(_ check: @escaping @MainActor (StudyMaterialSource) async -> StudyMaterialRecord.Freshness) async {
+    func refreshSources(_ check: @escaping @MainActor (StudyMaterialSource) async -> StudyMaterialRecord.Freshness?) async {
         guard !isBlocked else { return }
         let request = epoch
         do {
@@ -173,7 +173,8 @@ import StudyCore
                 for index in next.records.indices {
                     let freshness = await check(next.records[index].source)
                     guard epoch == request else { throw StudyImportError.staleVault }
-                    next.records[index].freshness = next.records[index].sourceSuperseded == true ? .stale : freshness
+                    if next.records[index].sourceSuperseded == true { next.records[index].freshness = .stale }
+                    else if let freshness { next.records[index].freshness = freshness }
                 }
                 if next != state { try await commit(next, request: request) }
             }

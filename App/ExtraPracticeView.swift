@@ -99,7 +99,7 @@ struct ExtraPracticeView: View {
             ProgressView(value: Double(session.answers.count), total: Double(session.steps.count))
             if step.available(in: workspace.flashcards.cards), let reading = step.reading {
                 Text("Прочитайте фрагмент").font(.caption)
-                Text(reading.passage).font(.title).accessibilityIdentifier("extra-reading")
+                StudyTypography.label(reading.passage, size: 28).font(.title).accessibilityIdentifier("extra-reading")
                 Text(reading.question)
                 if let readingChoice {
                     Label(readingChoice == reading.answer ? "Верно" : "Правильный ответ: " + reading.answer,
@@ -116,11 +116,11 @@ struct ExtraPracticeView: View {
                 }
             } else if step.available(in: workspace.flashcards.cards) {
                 Text(step.mode == .recognition ? "Вспомните значение" : "Напишите по-японски").font(.caption)
-                FlashcardFieldContent(text: step.exercise.prompt, drawing: step.exercise.promptHandwriting).font(.largeTitle)
+                FlashcardFieldContent(text: step.exercise.prompt, drawing: step.exercise.promptHandwriting, japaneseSize: 34).font(.largeTitle)
                     .accessibilityIdentifier("extra-prompt")
                 if revealed {
-                    FlashcardFieldContent(text: step.card.japanese, drawing: step.card.handwriting?.japanese).font(.title)
-                    FlashcardFieldContent(text: step.card.reading, drawing: step.card.handwriting?.reading)
+                    FlashcardFieldContent(text: step.card.japanese, drawing: step.card.handwriting?.japanese, japaneseSize: 28).font(.title)
+                    StudyReadingHint(card: step.card).id(step.id)
                     FlashcardFieldContent(text: step.card.translation, drawing: step.card.handwriting?.translation)
                     if !response.isEmpty { Text("Ваш ответ: " + response) }
                     if let responseDrawing { FlashcardFieldContent(text: "", drawing: responseDrawing, maxHeight: 90).accessibilityIdentifier("extra-own-ink") }

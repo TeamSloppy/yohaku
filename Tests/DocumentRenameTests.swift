@@ -5,6 +5,51 @@ import Testing
 @testable import Yohaku
 
 @MainActor struct DocumentRenameTests {
+    @Test func cloudRefreshLoadsDownloadedCardsAndLaterEditsWithoutReopening() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VaultStore(root: root)
+        try await store.prepare()
+        let placeholder = root.appendingPathComponent(".workspace/.flashcards.json.icloud")
+        let file = root.appendingPathComponent(".workspace/flashcards.json")
+        try Data().write(to: placeholder)
+        let workspace = WorkspaceModel()
+        try await workspace.openVault(root, remember: false, iCloud: true, cloudFiles: RecordingCloudFiles(reject: false))
+        #expect(workspace.flashcards.isBlocked)
+        #expect(workspace.flashcards.cards.isEmpty)
+
+        let card = Flashcard(japanese: "猫", translation: "кот")
+        try JSONEncoder().encode([card]).write(to: file, options: .atomic)
+        try FileManager.default.removeItem(at: placeholder)
+        await workspace.refresh()
+        #expect(workspace.flashcards.cards == [card])
+        #expect(!workspace.flashcards.isBlocked)
+
+        var edited = card
+        edited.translation = "кошка"
+        try JSONEncoder().encode([edited]).write(to: file, options: .atomic)
+        await workspace.refresh()
+        #expect(workspace.flashcards.cards == [edited])
+    }
+
+    @Test func failedCloudOpenKeepsTheCurrentVaultAndDoesNotCreateANewIdentity() async throws {
+        let temporary = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let local = temporary.appendingPathComponent("Local", isDirectory: true)
+        let cloud = temporary.appendingPathComponent("Cloud", isDirectory: true)
+        let workspace = WorkspaceModel()
+        try await workspace.openVault(local, remember: false, iCloud: false)
+        await workspace.create("Keep", kind: .markdown)
+        await #expect(throws: (any Error).self) {
+            try await workspace.openVault(cloud, remember: false, iCloud: true, requireExistingIdentifier: true)
+        }
+
+        #expect(workspace.root == local)
+        #expect(workspace.dailyLessonVaultReady)
+        #expect(workspace.entries.contains { $0.path == "Keep.md" })
+        #expect(!FileManager.default.fileExists(atPath: cloud.path))
+    }
+
     @Test func manualCloudSyncSavesEditsBeforeRequestingDownloadsAndShowsFailures() async throws {
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -21,6 +66,11 @@ import Testing
         #expect(workspace.cloudSyncError?.contains("Remote.md") == true)
         #expect(!workspace.isRequestingCloudSync)
         #expect(workspace.fileSyncStatuses["Remote.md"]?.state == .cloudOnly)
+
+        cloud.finishDownload()
+        await workspace.updateCloudSyncStatus()
+        #expect(workspace.fileSyncStatuses["Remote.md"]?.state == .synced)
+        #expect(workspace.cloudSyncError == nil)
     }
 
     @Test func savedCloudTabReopensAfterDownloadingWithoutAnotherTap() async throws {
@@ -41,6 +91,23 @@ import Testing
         #expect(workspace.activePath == "Remote.md")
         #expect(workspace.fileSyncStatuses["Remote.md"]?.state == .synced)
         #expect(workspace.cloudSyncError == nil)
+    }
+
+    @Test func opensDownloadedCloudDocumentWhenItsUpdateRequiresNetwork() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VaultStore(root: root)
+        try await store.prepare()
+        try await store.create("Remote.md", kind: .markdown, text: "local copy")
+        let cloud = RecordingCloudFiles(reject: true, initialStatus: .init(.outdated))
+        let workspace = WorkspaceModel()
+        try await workspace.openVault(root, remember: false, iCloud: true, cloudFiles: cloud)
+
+        await workspace.open("Remote.md")
+
+        #expect(workspace.activePath == "Remote.md")
+        #expect(workspace.sessions["Remote.md"]?.content.markdown == "local copy")
+        #expect(!cloud.wasRequested)
     }
 
     @Test func localVaultDoesNotStartCloudTransfers() async throws {
@@ -103,15 +170,20 @@ import Testing
 private final class RecordingCloudFiles: VaultCloudFileAccess, @unchecked Sendable {
     private let lock = NSLock()
     private let reject: Bool
+    private let initialStatus: VaultFileSyncStatus
     private var downloaded = false
     private var text: String?
     private var requested = false
     var savedText: String? { lock.withLock { text } }
     var wasRequested: Bool { lock.withLock { requested } }
-    init(reject: Bool) { self.reject = reject }
-    func status(at url: URL) throws -> VaultFileSyncStatus {
-        lock.withLock { url.lastPathComponent == "Remote.md" && !downloaded ? .init(.cloudOnly, isAvailableLocally: false) : .init(.synced) }
+    init(reject: Bool, initialStatus: VaultFileSyncStatus = .init(.cloudOnly, isAvailableLocally: false)) {
+        self.reject = reject
+        self.initialStatus = initialStatus
     }
+    func status(at url: URL) throws -> VaultFileSyncStatus {
+        lock.withLock { url.lastPathComponent == "Remote.md" && !downloaded ? initialStatus : .init(.synced) }
+    }
+    func finishDownload() { lock.withLock { downloaded = true } }
     func requestDownload(at url: URL) throws {
         lock.withLock {
             requested = true

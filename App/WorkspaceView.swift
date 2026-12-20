@@ -4,25 +4,24 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+enum StudyDestination: Hashable { case today, library, shelf, editor }
+
 struct WorkspaceView: View {
     @Bindable var workspace: WorkspaceModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var visibilityBeforeAgent: NavigationSplitViewVisibility?
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
-    @State private var showCompactDetail = false
-    private enum StudyDestination: Hashable { case today, library }
-    @State private var studyDestination: StudyDestination? = .today
+    @State private var studyPath: [StudyDestination] = [.today]
     @State private var operation: FileOperation?
     @State private var showCloudDownloadHelp = false
     @AppStorage("notebook-page-strip-visible") private var pageStripVisible = true
     var body: some View {
         Group {
             if horizontalSizeClass == .compact && !usesIPadSidePanel {
-                NavigationStack {
+                NavigationStack(path: $studyPath) {
                     sidebar
-                        .navigationDestination(isPresented: $showCompactDetail) { detail }
-                        .navigationDestination(item: $studyDestination) { studyView($0) }
+                        .navigationDestination(for: StudyDestination.self) { studyView($0) }
                 }
             } else {
                 #if targetEnvironment(macCatalyst)
@@ -36,16 +35,23 @@ struct WorkspaceView: View {
             StudyCompanion.shared.handle(url)
         }
         .onAppear {
-            if StudyCompanion.shared.openLibraryRequest > 0 { studyDestination = .library }
+            if StudyCompanion.shared.openLibraryRequest > 0 { studyPath = [.library] }
         }
         .onChange(of: StudyCompanion.shared.openLibraryRequest) { _, _ in
             workspace.showSettings = false
-            studyDestination = .library
+            studyPath = [.library]
         }
+        .onChange(of: workspace.editorRequest) { _, _ in
+            showEditor()
+        }
+        .alert("Не удалось открыть запись", isPresented: Binding(get: { workspace.studyNavigationError != nil },
+            set: { if !$0 { workspace.studyNavigationError = nil } })) {
+            Button("OK") { workspace.studyNavigationError = nil }
+        } message: { Text(workspace.studyNavigationError ?? "") }
         .onChange(of: workspace.activePath) { _, path in
             if usesIPadSidePanel, path != nil { preferredCompactColumn = .detail }
         }
-        .onChange(of: studyDestination) { _, destination in
+        .onChange(of: studyPath.last) { _, destination in
             if usesIPadSidePanel, destination != nil { preferredCompactColumn = .detail }
         }
         .onChange(of: workspace.showAgent) { _, showing in
@@ -60,24 +66,32 @@ struct WorkspaceView: View {
             }
         }
         .sheet(item: $operation) { operation in FileOperationSheet(operation: operation, workspace: workspace) }
-        .sheet(isPresented: $workspace.showSettings) { ModelSettingsView(agent: workspace.agent) }
+        .sheet(isPresented: $workspace.showSettings) {
+            ModelSettingsView(agent: workspace.agent, appleTVWordExport: workspace.appleTVWordExport)
+        }
         .fileImporter(isPresented: $workspace.showFolderPicker, allowedContentTypes: [.folder]) { result in
             Task { do { try await workspace.openVault(result.get()) } catch { workspace.error = error.localizedDescription } }
         }
     }
     @ViewBuilder private func studyView(_ destination: StudyDestination) -> some View {
+        switch destination {
+        case .editor: detail
+        case .shelf: StudyShelf(workspace: workspace)
+        case .library where studyPath.first != .library: FlashcardsView(workspace: workspace)
+        case .today, .library: studyRoot(destination)
+        }
+    }
+    private func studyRoot(_ destination: StudyDestination) -> some View {
         Group {
-            switch destination {
-            case .today: TodayView(workspace: workspace)
-            case .library: FlashcardsView(workspace: workspace)
-            }
+            if destination == .today { TodayView(workspace: workspace) }
+            else { FlashcardsView(workspace: workspace) }
         }
         .navigationBarBackButtonHidden(horizontalSizeClass == .compact && !usesIPadSidePanel)
         #if !targetEnvironment(macCatalyst)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Заметки и меню", systemImage: "sidebar.left") {
-                    if horizontalSizeClass == .compact && !usesIPadSidePanel { studyDestination = nil }
+                    if horizontalSizeClass == .compact && !usesIPadSidePanel { studyPath = [] }
                     else { withAnimation { columnVisibility = .all; preferredCompactColumn = .sidebar } }
                 }
                 .accessibilityIdentifier("open-workspace-menu")
@@ -90,9 +104,9 @@ struct WorkspaceView: View {
         HStack(spacing: 0) {
             sidebar.frame(width: 244)
             Divider()
-            NavigationStack {
+            NavigationStack(path: $studyPath) {
                 detail.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .navigationDestination(item: $studyDestination) { studyView($0) }
+                    .navigationDestination(for: StudyDestination.self) { studyView($0) }
             }
         }
     }
@@ -102,9 +116,9 @@ struct WorkspaceView: View {
             sidebar
                 .navigationSplitViewColumnWidth(min: 230, ideal: 244, max: 320)
         } detail: {
-            NavigationStack {
+            NavigationStack(path: $studyPath) {
                 detail
-                    .navigationDestination(item: $studyDestination) { studyView($0) }
+                    .navigationDestination(for: StudyDestination.self) { studyView($0) }
             }
         }
         .navigationSplitViewStyle(.balanced)
@@ -134,6 +148,8 @@ struct WorkspaceView: View {
                     if workspace.tabs.isEmpty {
                         Text(activeTitle)
                             .font(.headline)
+                    } else if horizontalSizeClass == .compact, let path = workspace.activePath {
+                        compactDocumentMenu(path)
                     } else {
                         tabStrip
                             .frame(maxWidth: 720)
@@ -208,41 +224,75 @@ struct WorkspaceView: View {
         guard let path = workspace.activePath else { return nil }
         return workspace.sessions[path]?.content.kind
     }
+    private func compactDocumentMenu(_ path: String) -> some View {
+        Menu {
+            ForEach(workspace.tabs) { tab in
+                Button {
+                    Task { await workspace.openStudyDocument(.init(path: tab.path)) }
+                } label: {
+                    Label(tab.path, systemImage: tab.path == path ? "checkmark" : "doc")
+                }
+            }
+            Divider()
+            Button("Закрыть документ", systemImage: "xmark") { Task { await workspace.close(path) } }
+                .accessibilityIdentifier("close-workspace-tab-\(path)")
+        } label: {
+            HStack(spacing: 5) {
+                StudyTypography.label(activeTitle).lineLimit(1).truncationMode(.middle)
+                if workspace.sessions[path]?.isDirty == true || workspace.sessions[path]?.isSaving == true {
+                    saveStatus(for: path)
+                }
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+            }
+            .font(.subheadline.weight(.semibold))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(activeTitle)
+        .accessibilityIdentifier("workspace-tab-\(path)")
+    }
+
     private var tabStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(workspace.tabs) { tab in
-                    HStack(spacing: 8) {
-                        Button { Task { await workspace.open(tab.path) } } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: workspace.sessions[tab.path]?.content.kind.symbol ?? "doc")
-                                Text((tab.path as NSString).deletingPathExtension.components(separatedBy: "/").last ?? tab.path)
-                                    .lineLimit(1)
-                                saveStatus(for: tab.path)
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(workspace.tabs) { tab in
+                        HStack(spacing: 8) {
+                            Button { Task { await workspace.open(tab.path) } } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: workspace.sessions[tab.path]?.content.kind.symbol ?? "doc")
+                                    Text((tab.path as NSString).deletingPathExtension.components(separatedBy: "/").last ?? tab.path)
+                                        .lineLimit(1)
+                                    saveStatus(for: tab.path)
+                                }
+                                .font(.subheadline)
                             }
-                            .font(.subheadline)
+                            .accessibilityIdentifier("workspace-tab-\(tab.path)")
+                            Button { Task { await workspace.close(tab.path) } } label: {
+                                Image(systemName: "xmark").font(.caption2)
+                            }
+                            .accessibilityLabel("Закрыть документ")
+                            .accessibilityIdentifier("close-workspace-tab-\(tab.path)")
                         }
-                        .accessibilityIdentifier("workspace-tab-\(tab.path)")
-                        Button { Task { await workspace.close(tab.path) } } label: {
-                            Image(systemName: "xmark").font(.caption2)
-                        }
-                        .accessibilityLabel("Закрыть документ")
-                        .accessibilityIdentifier("close-workspace-tab-\(tab.path)")
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(tab.path == workspace.activePath ? Palette.surface : Color.clear, in: Capsule())
-                    .foregroundStyle(tab.path == workspace.activePath ? Palette.accent : .secondary)
-                    .contextMenu {
-                        Button("Открыть рядом", systemImage: "rectangle.split.2x1") { Task { await workspace.open(tab.path, secondary: true) } }
-                        Button("Переместить таб в начало") {
-                            if let index = workspace.tabs.firstIndex(where: { $0.path == tab.path }) {
-                                workspace.tabs.insert(workspace.tabs.remove(at: index), at: 0)
-                                workspace.persistTabs()
+                        .id(tab.path)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(tab.path == workspace.activePath ? Palette.surface : Color.clear, in: Capsule())
+                        .foregroundStyle(tab.path == workspace.activePath ? Palette.accent : .secondary)
+                        .contextMenu {
+                            Button("Открыть рядом", systemImage: "rectangle.split.2x1") { Task { await workspace.open(tab.path, secondary: true) } }
+                            Button("Переместить таб в начало") {
+                                if let index = workspace.tabs.firstIndex(where: { $0.path == tab.path }) {
+                                    workspace.tabs.insert(workspace.tabs.remove(at: index), at: 0)
+                                    workspace.persistTabs()
+                                }
                             }
                         }
                     }
                 }
+            }
+            .onChange(of: workspace.activePath, initial: true) { _, path in
+                if let path { reader.scrollTo(path, anchor: .center) }
             }
         }
         .padding(.horizontal, 4)
@@ -299,7 +349,7 @@ struct WorkspaceView: View {
                 .frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 20) {
-                Text("余白").font(.system(size: 68, weight: .ultraLight, design: .serif)).foregroundStyle(Palette.accent)
+                StudyTypography.label("余白", size: 68).foregroundStyle(Palette.accent)
                 Text("Место для мысли").font(.largeTitle.bold())
                 Text("Откройте заметку или начните с чистого листа.").foregroundStyle(.secondary)
                 Menu { creationMenu(folder: "") } label: { Label("Создать документ", systemImage: "plus") }.buttonStyle(.borderedProminent)
@@ -309,22 +359,22 @@ struct WorkspaceView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
-                Text("余白").font(.system(size: 27, weight: .medium, design: .serif)).foregroundStyle(Palette.accent)
+                StudyTypography.label("余白", size: 27).foregroundStyle(Palette.accent)
                 VStack(alignment: .leading, spacing: 2) { Text("Y O H A K U").font(.caption.bold()); Text("пространство для учёбы").font(.caption2).foregroundStyle(.secondary) }
             }.padding(22)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    Button { studyDestination = .today } label: {
+                    Button { studyPath = [.today] } label: {
                         Label("Сегодня", systemImage: "sun.max")
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .padding(.horizontal, 12)
-                            .background(Palette.accent.opacity(studyDestination == .today ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 10))
+                            .background(Palette.accent.opacity(studyPath.last == .today ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 10))
                     }
                     .buttonStyle(.plain).foregroundStyle(Palette.accent)
                     .padding(.horizontal, 16).accessibilityIdentifier("open-today")
                     Button {
-                        studyDestination = .library
+                        studyPath = [.library]
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "brain.head.profile")
@@ -342,7 +392,7 @@ struct WorkspaceView: View {
                         }
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
-                        .background(Palette.accent.opacity(studyDestination == .library ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 10))
+                        .background(Palette.accent.opacity(studyPath.last == .library ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -363,8 +413,7 @@ struct WorkspaceView: View {
                                     .font(.caption)
                                     .accessibilityIdentifier("vault-list-error")
                                 Button("Обновить список") {
-                                    workspace.error = nil
-                                    Task { await workspace.refresh() }
+                                    Task { await workspace.retryVault() }
                                 }
                                     .accessibilityIdentifier("refresh-vault-list")
                             }
@@ -396,10 +445,18 @@ struct WorkspaceView: View {
                             Divider()
                         }
                         Button("Использовать iCloud", systemImage: "icloud") { Task { await workspace.useDefaultICloudVault() } }
+                            .disabled(workspace.isOpeningICloud)
+                        if workspace.isUsingICloud || workspace.root == nil ||
+                            workspace.root.map({ !WorkspaceModel.isSameLocation($0, WorkspaceModel.legacyLocalVaultURL) }) == true {
+                            Button("Открыть хранилище на устройстве", systemImage: "internaldrive") { Task { await workspace.useLocalVault() } }
+                        }
                         Button("Выбрать другую папку", systemImage: "folder") { workspace.showFolderPicker = true }
                     } label: { Image(systemName: "ellipsis") }
                         .accessibilityLabel("Выбрать хранилище")
                         .accessibilityIdentifier("choose-vault-menu")
+                }
+                if workspace.isOpeningICloud {
+                    ProgressView("Открываю iCloud…").controlSize(.small)
                 }
                 if workspace.isUsingICloud {
                     VStack(alignment: .leading, spacing: 6) {
@@ -415,7 +472,7 @@ struct WorkspaceView: View {
                         .accessibilityIdentifier("sync-icloud")
                         FileSyncStatusLabel(status: workspace.cloudSyncStatus)
                             .accessibilityIdentifier("icloud-sync-status")
-                        Text("На устройстве: \(workspace.fileSyncStatuses.values.filter(\.isAvailableLocally).count) из \(workspace.fileSyncStatuses.count)")
+                        Text("На устройстве: \(workspace.offlineCount) из \(workspace.documentCount)")
                             .font(.caption2).accessibilityIdentifier("icloud-offline-count")
                         if let error = workspace.cloudSyncError ?? workspace.cloudSyncStatus.detail {
                             Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -437,7 +494,7 @@ struct WorkspaceView: View {
         .alert("Доступ к файлам без интернета", isPresented: $showCloudDownloadHelp) {
             Button("Понятно", role: .cancel) {}
         } message: {
-            Text("Yohaku автоматически скачивает файлы при открытии приложения. Перед занятием нажмите «Синхронизировать iCloud» и дождитесь завершения загрузки. Чтобы система не выгружала их при нехватке места, откройте iCloud Drive в «Файлах» (на Mac — в Finder), удерживайте папку Yohaku и выберите «Сохранять загруженным».")
+            Text("Откройте «Сегодня» и нажмите «Скачать для занятий». Дождитесь отметки «Можно заниматься без сети». Эта копия останется в Yohaku, даже если iCloud выгрузит оригинал.")
         }
     }
     private var knowledgeSearchResults: some View {
@@ -459,8 +516,7 @@ struct WorkspaceView: View {
                 Button {
                     Task {
                         await workspace.open(hit.sourceContext)
-                        if usesIPadSidePanel { preferredCompactColumn = .detail }
-                        if horizontalSizeClass == .compact { showCompactDetail = true }
+                        showEditor()
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -513,11 +569,17 @@ struct WorkspaceView: View {
             return "\(label): \(states[key, default: 0])"
         }.joined(separator: ", ")
     }
+    private func showEditor() {
+        if horizontalSizeClass == .compact && !usesIPadSidePanel {
+            if studyPath.last != .editor { studyPath.append(.editor) }
+        } else {
+            studyPath = []
+        }
+        if usesIPadSidePanel { preferredCompactColumn = .detail }
+    }
     private func open(_ path: String) {
         Task {
-            await workspace.open(path)
-            if usesIPadSidePanel { preferredCompactColumn = .detail }
-            if horizontalSizeClass == .compact { showCompactDetail = true }
+            await workspace.openStudyDocument(.init(path: path))
         }
     }
     private func move(_ paths: [String], into folder: String) -> Bool {
@@ -548,7 +610,7 @@ private struct FileTree: View {
             if entry.isDirectory {
                 DisclosureGroup(isExpanded: Binding(get: { !expanded.contains(entry.path) }, set: { if $0 { expanded.remove(entry.path) } else { expanded.insert(entry.path) } })) {
                     FileTree(workspace: workspace, parent: entry.path, depth: depth + 1, operation: $operation, onOpen: onOpen)
-                } label: { Label(entry.title, systemImage: "folder").font(.subheadline.weight(.medium)) }
+                } label: { Label { StudyTypography.label(entry.title, size: 15) } icon: { Image(systemName: "folder") }.font(.subheadline.weight(.medium)) }
                     .padding(.vertical, 7).padding(.horizontal, 9)
                     .contentShape(Rectangle())
                     .draggable(entry.path)
@@ -560,6 +622,9 @@ private struct FileTree: View {
                 Button { onOpen(entry.path) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Label(entry.title, systemImage: entry.kind?.symbol ?? "doc").font(.subheadline)
+                        if workspace.isUsingICloud || workspace.openingPath == entry.path {
+                            OfflineDocumentBadge(workspace: workspace, path: entry.path)
+                        }
                         if workspace.isUsingICloud {
                             FileSyncStatusLabel(status: workspace.fileSyncStatuses[entry.path] ?? .init(.checking, isAvailableLocally: false))
                                 .accessibilityIdentifier("file-sync-status-\(entry.path)")
@@ -649,7 +714,7 @@ struct FileOperation: Identifiable {
     var path: String
 }
 
-private struct FileOperationSheet: View {
+struct FileOperationSheet: View {
     let operation: FileOperation
     var workspace: WorkspaceModel
     @Environment(\.dismiss) private var dismiss
@@ -693,7 +758,10 @@ private struct FileOperationSheet: View {
                             case .compact: break
                             }
                             saving = false
-                            if succeeded && workspace.error == nil { dismiss() }
+                            if succeeded && workspace.error == nil {
+                                dismiss()
+                                if case .create = operation.mode { workspace.presentActiveDocument() }
+                            }
                             else { saveError = saveError ?? workspace.error ?? "Не удалось сохранить название. Попробуйте ещё раз." }
                         }
                     }

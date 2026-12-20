@@ -12,13 +12,16 @@ struct AgentPanel: View {
     @State private var studyDraft: FlashcardDraft?
     @State private var sourceError: String?
     private var session: DocumentSession? { (workspace.chatPath ?? workspace.activePath).flatMap { workspace.sessions[$0] } }
+    private var usesEnglishPrompts: Bool {
+        workspace.agent.configuration.provider == .apple && !workspace.agent.appleModelRespondsInRussian
+    }
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Image(systemName: "sparkles").foregroundStyle(Palette.accent)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Помощник").font(.headline)
-                    Text(workspace.agent.configuration.provider == .local ? String(localized: "На этом устройстве") : String(localized: "Сетевой провайдер")).font(.caption2).foregroundStyle(.secondary)
+                    Text(workspace.agent.configuration.runsOnDevice ? String(localized: "На этом устройстве") : String(localized: "Сетевой провайдер")).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { workspace.showSettings = true } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Настройки модели")
@@ -113,14 +116,14 @@ struct AgentPanel: View {
         VStack(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
-                    ForEach([String(localized: "Объясни"), String(localized: "Переведи"), String(localized: "Разбери грамматику")], id: \.self) { text in
-                        Button(text) { prompt = text + String(localized: " этот фрагмент.") }
-                            .buttonStyle(.bordered).font(.caption)
-                    }
+                    promptButton(String(localized: "Объясни"), english: "Explain the selected passage.")
+                    promptButton(String(localized: "Переведи"), english: "Translate the selected passage.")
+                    promptButton(String(localized: "Разбери грамматику"), english: "Explain the grammar in the selected passage.")
                 }
             }
             HStack(alignment: .bottom) {
-                TextField("Задайте вопрос…", text: $prompt, axis: .vertical).lineLimit(2...6).font(.subheadline).accessibilityIdentifier("agent-prompt")
+                TextField(usesEnglishPrompts ? LocalizedStringKey("Вопрос на японском или английском…") : "Задайте вопрос…", text: $prompt, axis: .vertical)
+                    .lineLimit(2...6).font(.subheadline).accessibilityIdentifier("agent-prompt")
                     .focused($promptFocused)
                 if workspace.agent.running {
                     Button { workspace.agent.cancel() } label: { Image(systemName: "stop.fill").padding(8) }.accessibilityLabel("Остановить")
@@ -139,6 +142,11 @@ struct AgentPanel: View {
             }
         }.padding(14)
             .padding(.bottom, reservesDrawingToolsSpace && !promptFocused ? 128 : 0)
+    }
+
+    private func promptButton(_ title: String, english: String) -> some View {
+        Button(title) { prompt = usesEnglishPrompts ? english : title + String(localized: " этот фрагмент.") }
+            .buttonStyle(.bordered).font(.caption)
     }
 
     private func openCitation(_ citation: SourceCitation) async {

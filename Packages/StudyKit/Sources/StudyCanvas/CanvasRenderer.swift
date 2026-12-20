@@ -42,6 +42,29 @@ public enum CanvasRenderer {
         }
     }
 
+    private static let textCache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 96
+        cache.totalCostLimit = 512 * 1024
+        return cache
+    }()
+    private static let japaneseRuns = try? NSRegularExpression(pattern: #"[\p{Han}\p{Hiragana}\p{Katakana}ー。、]+"#)
+
+    private static func objectText(_ text: String) -> NSAttributedString {
+        let key = text as NSString
+        if let formatted = textCache.object(forKey: key) { return formatted }
+        let value = NSMutableAttributedString(string: text, attributes: [
+            .font: UIFont.systemFont(ofSize: 17), .foregroundColor: UIColor(hex: "24473F")
+        ])
+        if let japanese = UIFont(name: "HiraginoSans-W3", size: 17) {
+            for match in japaneseRuns?.matches(in: text, range: NSRange(location: 0, length: key.length)) ?? [] {
+                value.addAttribute(.font, value: japanese, range: match.range)
+            }
+        }
+        textCache.setObject(value, forKey: key, cost: key.length * 2)
+        return value
+    }
+
     public static func objects(_ objects: [CanvasObject], images: [String: UIImage], context: CGContext) {
         for object in objects {
             context.saveGState(); context.clip(to: object.frame.cgRect)
@@ -51,9 +74,7 @@ public enum CanvasRenderer {
                 let frame = object.frame.cgRect
                 UIColor(hex: object.kind == .link ? "E4ECE9" : "F5F0DC").setFill()
                 UIBezierPath(roundedRect: frame, cornerRadius: 10).fill()
-                (object.content as NSString).draw(in: frame.insetBy(dx: 14, dy: 12), withAttributes: [
-                    .font: UIFont.systemFont(ofSize: 17), .foregroundColor: UIColor(hex: "24473F")
-                ])
+                objectText(object.content).draw(in: frame.insetBy(dx: 14, dy: 12))
             }
             context.restoreGState()
         }

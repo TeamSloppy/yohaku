@@ -19,6 +19,60 @@ private final class CloudFiles: VaultCloudFileAccess, Sendable {
 }
 
 struct VaultSyncTests {
+    @Test func listsPhysicalPlaceholdersUnderTheirOriginalNames() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VaultStore(root: root)
+        try await store.prepare()
+        for path in [".Note.md.icloud", ".Notebook.studycanvas.icloud", ".workspace/.flashcards.json.icloud"] {
+            try Data().write(to: root.appendingPathComponent(path))
+        }
+
+        let entries = try await store.list()
+        #expect(Set(entries.map(\.path)) == ["Note.md", "Notebook.studycanvas"])
+        let snapshot = try await store.syncSnapshot()
+        #expect(snapshot.files["Note.md"] == .init(.cloudOnly, isAvailableLocally: false))
+        #expect(snapshot.files["Notebook.studycanvas"] == .init(.cloudOnly, isAvailableLocally: false))
+        #expect(try await store.studyFileVersion("flashcards.json") == nil)
+    }
+
+    @Test func discoversCloudOnlyFilesBeforeTheyAppearOnDisk() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VaultStore(root: root)
+        try await store.prepare()
+        await store.updateCloudOnlyFiles([
+            root.appendingPathComponent("Japanese/Note.md"),
+            root.appendingPathComponent("Canvas.studycanvas/manifest.json"),
+            root.appendingPathComponent(".workspace/study-state.json"),
+            root.deletingLastPathComponent().appendingPathComponent("Outside.md")
+        ])
+
+        #expect(Set(try await store.list().map(\.path)) == ["Japanese", "Japanese/Note.md", "Canvas.studycanvas"])
+        let snapshot = try await store.syncSnapshot()
+        #expect(Set(snapshot.files.keys) == ["Japanese/Note.md", "Canvas.studycanvas"])
+        #expect(snapshot.overall == .init(.cloudOnly, isAvailableLocally: false))
+        #expect(try await store.studyFileVersion("study-state.json") == nil)
+        await #expect(throws: StudyError.self) { try await store.create("Japanese/Note.md", kind: .markdown) }
+        await #expect(throws: StudyError.self) { try await store.createFolder("Japanese") }
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Japanese").path))
+
+        await store.updateCloudOnlyFiles([])
+        #expect(try await store.list().isEmpty)
+        #expect(try await store.studyFileVersion("study-state.json") == .missing)
+    }
+
+    @Test func openingDownloadsTheExistingCloudVaultIdentifier() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identifier = UUID().uuidString
+        let store = VaultStore(root: root, cloudFiles: CloudVaultIdentifier(identifier: identifier))
+        try await store.prepare()
+
+        #expect(try await store.identifierForOpening() == identifier)
+        #expect(try await store.identifier() == identifier)
+    }
+
     @Test func partiallyDownloadedPackageIncludesEveryAssetWithoutReadingManifest() async throws {
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -90,5 +144,17 @@ struct VaultSyncTests {
         #expect(try await store.fileSyncStatus("Note.md").state == .local)
         await #expect(throws: (any Error).self) { try await store.fileSyncStatus("Missing.md") }
         await #expect(throws: StudyError.self) { try await store.requestCloudDownloads("../outside") }
+    }
+}
+
+private struct CloudVaultIdentifier: VaultCloudFileAccess {
+    let identifier: String
+
+    func status(at url: URL) throws -> VaultFileSyncStatus {
+        FileManager.default.fileExists(atPath: url.path) ? .init(.synced) : .init(.cloudOnly, isAvailableLocally: false)
+    }
+
+    func requestDownload(at url: URL) throws {
+        try Data(identifier.utf8).write(to: url)
     }
 }

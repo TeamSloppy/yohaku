@@ -4,6 +4,7 @@ import StudyCanvas
 import StudyCore
 import Testing
 import UIKit
+@testable import Yohaku
 
 @MainActor struct HandwritingRecognitionTests {
     // Fixtures are immutable after capture: their package is removed before recognition.
@@ -39,7 +40,7 @@ import UIKit
         let image = UIGraphicsImageRenderer(size: CGSize(width: 700, height: 160)).image { output in
             UIColor.white.setFill(); output.fill(CGRect(x: 0, y: 0, width: 700, height: 160))
             (phrase as NSString).draw(at: CGPoint(x: 25, y: 40), withAttributes: [
-                .font: UIFont.systemFont(ofSize: 56), .foregroundColor: UIColor.black
+                .font: StudyTypography.font(for: phrase, size: 56), .foregroundColor: UIColor.black
             ])
         }
         let captured = try await snapshot(image: #require(image.pngData()))
@@ -51,7 +52,12 @@ import UIKit
         #expect(output.snapshotFingerprint == captured.fingerprint)
         #expect(!output.runFingerprint.isEmpty)
         let actual = output.observations.map(\.text).joined().replacingOccurrences(of: " ", with: "").lowercased()
-        #expect(actual.contains(phrase.replacingOccurrences(of: " ", with: "").lowercased()))
+        let expected = phrase.replacingOccurrences(of: " ", with: "").lowercased()
+        if !actual.contains(expected) {
+            let raster = try LocalHandwritingRecognition.render(captured)
+            Attachment.record(raster.pngData, named: "vision-input-\(language.rawValue).png")
+        }
+        #expect(actual.contains(expected))
         for observation in output.observations {
             #expect(observation.worldRect.x >= -20_000)
             #expect(observation.worldRect.y >= 30_000)

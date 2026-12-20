@@ -34,14 +34,49 @@ struct DocumentTab: Codable, Identifiable, Equatable {
     var showSettings = false
     var showFolderPicker = false
     var isUsingICloud = false
+    private var replica: OfflineVault?
+    private var replicaReport = OfflineVault.Report()
+    private var localPresenter: VaultPresenter?
+    private let offlineBase: URL
+    private(set) var offlineDocuments = Set<String>()
+    private(set) var openingPath: String?
+    func isOffline(_ path: String) -> Bool {
+        guard isUsingICloud else { return true }
+        return replica == nil ? fileSyncStatuses[path]?.isAvailableLocally == true : offlineDocuments.contains(path)
+    }
+    var offlineStudyReady: Bool { replicaReport.studyReady && !flashcards.isBlocked && !materials.isBlocked && !learning.blocked }
+    var offlineConflicts: Set<String> { replicaReport.conflicts }
+    var pendingUploads: Set<String> { replicaReport.pending }
+    var offlineCount: Int { replica == nil ? fileSyncStatuses.values.filter(\.isAvailableLocally).count : offlineDocuments.count }
+    var documentCount: Int { entries.filter { !$0.isDirectory }.count }
+    private var cloudStore: VaultStore? { replica?.cloud ?? store }
+    private var replicaNotice: String? {
+        if let conflict = replicaReport.conflicts.sorted().first {
+            return "Две версии файла «\(conflict)». Обе сохранены. Автозамена приостановлена."
+        }
+        return replicaReport.issue
+    }
     private(set) var fileSyncStatuses: [String: VaultFileSyncStatus] = [:]
     private(set) var cloudSyncStatus = VaultFileSyncStatus(.checking, isAvailableLocally: false)
     private(set) var isRequestingCloudSync = false
-    private(set) var cloudSyncError: String?
+    private(set) var isOpeningICloud = false
+    var cloudSyncError: String? { cloudOperationError ?? cloudDownloadError ?? replicaNotice }
+    private var cloudOperationError: String?
+    private var cloudDownloadError: String?
     var automaticallyDownloadCloudFiles = UserDefaults.standard.object(forKey: "auto-download-cloud-files") as? Bool ?? true {
         didSet { UserDefaults.standard.set(automaticallyDownloadCloudFiles, forKey: "auto-download-cloud-files"); lastAutomaticDownload = nil }
     }
     private var lastAutomaticDownload: Date?
+    private var lastReplicaCheck: Date?
+    private var scheduledRefresh: Task<Void, Never>?
+
+    private func scheduleRefresh() {
+        scheduledRefresh?.cancel()
+        scheduledRefresh = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            await self?.refresh()
+        }
+    }
     private var pendingCloudTabs: Set<String> = []
     private var pendingCloudActivePath: String?
     private var pendingCloudSecondaryPath: String?
@@ -58,6 +93,7 @@ struct DocumentTab: Codable, Identifiable, Equatable {
     private(set) var dailyLessonContext = UUID()
     private(set) var dailyLessonVaultReady = false
     let flashcards: FlashcardStore
+    let appleTVWordExport = AppleTVWordExport()
     let learning = LearningStore()
     let materials: StudyMaterialStore
     let learningProfile: StudyLearningProfile
@@ -68,17 +104,27 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         let context: UUID; let day: String; let words: [PhraseWord]; let kana: Set<String>; let configuration: ModelConfiguration
     }
     private var phraseAttempt: PhraseAttempt?
-    init(writer: any StudyFileWriting & StudyStateFileWriting = StudyFileWriter(), learningProfile: StudyLearningProfile? = nil) {
+    init(writer: any StudyFileWriting & StudyStateFileWriting = StudyFileWriter(), learningProfile: StudyLearningProfile? = nil,
+         offlineBase: URL = URL.applicationSupportDirectory.appendingPathComponent("Yohaku/Offline")) {
+        self.offlineBase = offlineBase
         self.learningProfile = learningProfile ?? StudyLearningProfile()
-        flashcards = FlashcardStore(writer: writer) { await StudyCompanion.shared.updateCards($0) }
+        flashcards = FlashcardStore(writer: writer) { [appleTVWordExport] cards in
+            appleTVWordExport.updateCards(cards)
+            StudyCompanion.shared.updateCards(cards)
+        }
         materials = StudyMaterialStore(writer: writer)
     }
     private var accessURL: URL?
     private var presenter: VaultPresenter?
+    private var cloudMetadataQuery: NSMetadataQuery?
+    private var cloudMetadataTask: Task<Void, Never>?
     private var starting = false
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = UUID()
-    private var refreshing = false
+    private var refreshTask: Task<Void, Never>?
+    private var refreshPending = false
+    private var refreshingStudyFiles = false
+    private var studyFileVersions: [String: VaultStudyFileVersion] = [:]
     private var vaultID: String?
     private var studyEpoch = UUID()
     private var studyRun = UUID()
@@ -125,23 +171,38 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         try await validateStudySource(source)
         return source
     }
-    func recognizeCanvasStudy(_ source: StudySourceSnapshot,
+    func recognizeCanvasStudy(_ source: StudySourceSnapshot, onDevice: Bool = false,
         recognize: (@MainActor (StudySourceSnapshot) async throws -> CanvasTranscription)? = nil) {
         guard studyTask == nil, !agent.running else { markdownStudyError = "Дождитесь завершения текущего ответа."; return }
         let run = UUID(); studyRun = run; markdownStudyRunning = true; markdownStudyCards = []; markdownStudyError = nil; canvasStudyRecognition = nil
         studyTask = Task {
             defer { studyTask = nil; markdownStudyRunning = false }
             do {
-                try await validateStudySource(source); try AgentSession.validateVision(source.configuration)
+                try await validateStudySource(source)
                 let recognized: CanvasTranscription
-                #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("--canvas-study-fixture") {
-                    recognized = try CanvasTranscription.parse(#"{"text":"猫は","unclear":true}"#)
-                } else if let recognize { recognized = try await recognize(source) }
-                else { recognized = try await agent.recognizeCanvas(source) }
-                #else
-                recognized = try await agent.recognizeCanvas(source)
-                #endif
+                if onDevice {
+                    guard let image = source.image, let region = source.region else { throw StudyError.invalidPath }
+                    let lines: [LocalRecognitionObservation]
+                    do { lines = try await LocalHandwritingRecognition.recognizeStudyImage(image, region: region) }
+                    catch is LocalRecognitionError {
+                        throw StudyError.modelUnavailable(String(localized: "Не удалось распознать текст. Выберите меньшую область или введите текст вручную."))
+                    }
+                    guard !lines.isEmpty else {
+                        throw StudyError.modelUnavailable(String(localized: "Текст не найден. Попробуйте выделить одну строку или введите её вручную."))
+                    }
+                    recognized = CanvasTranscription(text: lines.map(\.text).joined(separator: "\n"),
+                                                     unclear: lines.contains { $0.confidence < 0.7 })
+                } else {
+                    try AgentSession.validateVision(source.configuration)
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--canvas-study-fixture") {
+                        recognized = try CanvasTranscription.parse(#"{"text":"猫は","unclear":true}"#)
+                    } else if let recognize { recognized = try await recognize(source) }
+                    else { recognized = try await agent.recognizeCanvas(source) }
+                    #else
+                    recognized = try await agent.recognizeCanvas(source)
+                    #endif
+                }
                 try await validateStudySource(source)
                 guard studyRun == run else { return }
                 canvasStudyRecognition = recognized
@@ -252,12 +313,28 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         await materials.refreshSources { source in
             do {
                 guard epoch == self.studyEpoch, let store = self.store else { return .stale }
-                guard try await store.isAvailableLocally(source.path) else { return .missing }
+                guard try await store.isAvailableLocally(source.path) else { return nil }
                 try await self.validateSavedStudySource(source, epoch: epoch); return .current
             }
             catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError { return .missing }
             catch { return .stale }
         }
+    }
+
+    private(set) var editorRequest = UUID()
+    var studyNavigationError: String?
+
+    func presentActiveDocument() {
+        if activePath != nil { editorRequest = UUID() }
+    }
+
+    func openStudyDocument(_ source: SourceContext) async {
+        let currentStore = store
+        error = nil
+        await open(source)
+        guard currentStore === store else { return }
+        if let error { studyNavigationError = error }
+        else if activePath == source.path { presentActiveDocument() }
     }
 
     private var navigationGeneration = UUID()
@@ -272,6 +349,14 @@ struct DocumentTab: Codable, Identifiable, Equatable {
                 try await openVault(URL.temporaryDirectory.appendingPathComponent("UITest-\(fixtureID)"), remember: false)
                 if entries.isEmpty { try await seed() }
                 #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--offline-school-fixture"), let root, let vaultID {
+                    let cloud = URL.temporaryDirectory.appendingPathComponent("School-\(fixtureID)")
+                    try FileManager.default.copyItem(at: root, to: cloud)
+                    try await openVault(cloud, remember: false, iCloud: true, cloudFiles: CloudSyncPreviewFiles(complete: true))
+                    try FileManager.default.moveItem(at: cloud, to: cloud.appendingPathExtension("away"))
+                    try await openVault(cloud, remember: false, iCloud: true, cloudFiles: CloudSyncPreviewFiles(complete: true),
+                                        requireExistingIdentifier: true, expectedIdentifier: vaultID)
+                }
                 if ProcessInfo.processInfo.arguments.contains("--cloud-sync-fixture"), let root {
                     store = VaultStore(root: root, cloudFiles: CloudSyncPreviewFiles())
                     isUsingICloud = true; automaticallyDownloadCloudFiles = false
@@ -392,41 +477,64 @@ struct DocumentTab: Codable, Identifiable, Equatable {
                 let options: URL.BookmarkResolutionOptions = []
                 #endif
                 let url = try URL(resolvingBookmarkData: bookmark, options: options, bookmarkDataIsStale: &stale)
-                if !Self.isSameLocation(url, legacyLocal) {
-                    try await openVault(url)
+                let savedID = UserDefaults.standard.string(forKey: "bookmark-cloud-vault-id")
+                try await openVault(url, iCloud: savedID == nil ? nil : true,
+                                    requireExistingIdentifier: true, expectedIdentifier: savedID)
+                return
+            } catch {
+                let id = UserDefaults.standard.string(forKey: "bookmark-cloud-vault-id")
+                if let url = UserDefaults.standard.url(forKey: "bookmark-cloud-vault-url"), cachedReplica(at: url, id: id),
+                   (try? await openVault(url, remember: false, iCloud: true, requireExistingIdentifier: true, expectedIdentifier: id)) != nil {
                     return
                 }
-                // Older versions remembered their automatic on-device vault as if
-                // the user had explicitly selected it. Ignore that bookmark so the
-                // upgraded app can move to its iCloud container automatically.
-                UserDefaults.standard.removeObject(forKey: "vault-bookmark")
-            } catch {
                 self.error = String.localizedStringWithFormat(
                     String(localized: "Папка недоступна: %@. Выберите её повторно."),
                     error.localizedDescription
                 )
                 showFolderPicker = true
+                return
             }
         }
-        if let cloud = await Self.defaultICloudVaultURL() {
+        let cachedCloud = UserDefaults.standard.url(forKey: "default-icloud-vault")
+        if let cachedCloud {
             do {
-                try Self.copyLegacyVaultIfNeeded(from: legacyLocal, to: cloud)
-                try await openVault(cloud, remember: false, iCloud: true)
-                if entries.isEmpty { try await seed() }
-                return
+                let marker = cachedCloud.appendingPathComponent(".workspace/vault-id")
+                let cloud: URL
+                let inventory: [URL]
+                let id = UserDefaults.standard.string(forKey: "default-icloud-vault-id")
+                if cachedReplica(at: cachedCloud, id: id) || FileManager.default.fileExists(atPath: marker.path) || SystemVaultCloudFileAccess.hasPlaceholder(for: marker) {
+                    cloud = cachedCloud
+                    inventory = []
+                } else {
+                    guard let liveCloud = await Self.defaultICloudVaultURL() else {
+                        throw StudyError.modelUnavailable(String(localized: "iCloud Drive недоступен. Войдите в iCloud и включите iCloud Drive."))
+                    }
+                    cloud = liveCloud
+                    inventory = try await Self.cloudInventory(at: cloud)
+                }
+                try await openVault(cloud, remember: false, iCloud: true, requireExistingIdentifier: true,
+                                    expectedIdentifier: UserDefaults.standard.string(forKey: "default-icloud-vault-id"),
+                                    cloudInventory: inventory)
+                UserDefaults.standard.set(cloud, forKey: "default-icloud-vault")
+                UserDefaults.standard.set(vaultID, forKey: "default-icloud-vault-id")
             } catch {
                 self.error = String.localizedStringWithFormat(
-                    String(localized: "Не удалось открыть iCloud: %@. Yohaku продолжит работу локально."),
+                    String(localized: "Не удалось открыть iCloud: %@"),
                     error.localizedDescription
                 )
             }
-        } else {
-            self.error = String(localized: "iCloud Drive недоступен. Войдите в iCloud и включите iCloud Drive; до этого Yohaku сохранит заметки только на устройстве.")
+            return
         }
         do {
             try await openVault(legacyLocal, remember: false, iCloud: false)
             if entries.isEmpty { try await seed() }
         } catch { self.error = error.localizedDescription }
+    }
+
+    func retryVault() async {
+        error = nil
+        if store == nil { await start() }
+        else { await refresh() }
     }
     func skipAutomaticPhrases() {
         guard phrasePreparing else { return }
@@ -493,36 +601,102 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         await materials.recover(cards: flashcards)
     }
 
+    private func cachedReplica(at url: URL, id: String?) -> Bool {
+        guard let id, UUID(uuidString: id) != nil else { return false }
+        let directory = OfflineVault.location(for: url, id: id, base: offlineBase)
+        return FileManager.default.fileExists(atPath: directory.appendingPathComponent("paired.json").path)
+    }
+
+    private func combineEntries(_ device: [VaultEntry], remote: [VaultEntry]) -> [VaultEntry] {
+        let localPaths = Set(device.map(\.path))
+        return (device + remote.filter { !localPaths.contains($0.path) }).sorted {
+            $0.path.localizedStandardCompare($1.path) == .orderedAscending
+        }
+    }
+
     func openVault(_ url: URL, remember: Bool = true, iCloud: Bool? = nil,
-                   cloudFiles: any VaultCloudFileAccess = SystemVaultCloudFileAccess()) async throws {
+                   cloudFiles: any VaultCloudFileAccess = SystemVaultCloudFileAccess(),
+                   requireExistingIdentifier: Bool = false, expectedIdentifier: String? = nil,
+                   cloudInventory: [URL] = []) async throws {
         let context = UUID(); dailyLessonContext = context; dailyLessonVaultReady = false
         phraseRun = UUID(); phrasePreparing = false; phraseError = nil; phraseAttempt = nil
         resetKnowledgeSearch()
-        navigationGeneration = UUID(); sourceNavigation = nil
+        navigationGeneration = UUID(); sourceNavigation = nil; openingPath = nil
+        scheduledRefresh?.cancel()
         studyEpoch = UUID(); cancelMarkdownStudy(); agent.cancel(); await saveAll()
         guard dailyLessonContext == context else { throw StudyImportError.staleVault }
-        guard !sessions.values.contains(where: { $0.isDirty }) else { throw StudyError.modelUnavailable("Сначала сохраните изменения или разрешите конфликт в текущем хранилище.") }
+        guard !sessions.values.contains(where: { $0.isDirty }) else {
+            dailyLessonVaultReady = self.store != nil
+            throw StudyError.modelUnavailable("Сначала сохраните изменения или разрешите конфликт в текущем хранилище.")
+        }
+        let oldReady = self.store != nil
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        let provider = VaultStore(root: url, cloudFiles: cloudFiles)
+        let cloudMode = iCloud ?? Self.isUbiquitous(url)
+        let warm = cloudMode && cachedReplica(at: url, id: expectedIdentifier)
+        let identifier: String
+        let store: VaultStore
+        var nextReplica: OfflineVault?
+        var report = OfflineVault.Report()
+        let loadedEntries: [VaultEntry]
+        do {
+            if !cloudInventory.isEmpty { await provider.updateCloudOnlyFiles(cloudInventory) }
+            if warm, let expectedIdentifier {
+                // Start from the previously paired device copy. Cloud identity is
+                // checked again before each exchange, including after sign-in changes.
+                identifier = expectedIdentifier
+            } else {
+                if !requireExistingIdentifier { try await provider.prepare() }
+                identifier = try await provider.identifierForOpening(createIfMissing: !requireExistingIdentifier)
+                if let expectedIdentifier, identifier != expectedIdentifier {
+                    throw StudyError.modelUnavailable(String(localized: "В iCloud найдено другое хранилище. Выберите нужную папку."))
+                }
+                if requireExistingIdentifier { try await provider.prepare() }
+            }
+            if cloudMode {
+                let mirror = try OfflineVault(cloud: provider, id: identifier, base: offlineBase)
+                try await mirror.prepare()
+                nextReplica = mirror
+                store = mirror.local
+                if warm { report = await mirror.savedReport() }
+                else { report = await mirror.sync() }
+            } else { store = provider }
+            loadedEntries = try await store.list()
+            guard dailyLessonContext == context else { throw StudyImportError.staleVault }
+        } catch {
+            if hasAccess { url.stopAccessingSecurityScopedResource() }
+            if dailyLessonContext == context { dailyLessonVaultReady = oldReady }
+            throw error
+        }
         if let presenter { NSFileCoordinator.removeFilePresenter(presenter) }
+        if let localPresenter { NSFileCoordinator.removeFilePresenter(localPresenter) }
+        localPresenter = nil
+        stopCloudMetadataQuery()
         accessURL?.stopAccessingSecurityScopedResource()
-        if url.startAccessingSecurityScopedResource() { accessURL = url } else { accessURL = nil }
-        let store = VaultStore(root: url, cloudFiles: cloudFiles); try await store.prepare()
-        let identifier = try await store.identifier()
-        guard dailyLessonContext == context else { throw StudyImportError.staleVault }
+        accessURL = hasAccess ? url : nil
         self.store = store; root = url; vaultID = identifier; sessions = [:]; activePath = nil; secondaryPath = nil
+        replica = nextReplica
+        replicaReport = report
+        offlineDocuments = cloudMode ? await store.offlineDocuments(in: loadedEntries) : []
+        lastReplicaCheck = nil
+        entries = combineEntries(loadedEntries, remote: report.remote)
+        isUsingICloud = cloudMode
+        studyFileVersions = [:]
         fileSyncStatuses = [:]; cloudSyncStatus = .init(.checking, isAvailableLocally: false)
-        cloudSyncError = nil; lastAutomaticDownload = nil; isRequestingCloudSync = false
+        cloudOperationError = nil; cloudDownloadError = nil
+        lastAutomaticDownload = nil; isRequestingCloudSync = false
         pendingCloudTabs = []; pendingCloudActivePath = nil; pendingCloudSecondaryPath = nil
         materials.close(); learning.close()
         sourceNavigation = nil
-        await flashcards.open(vaultRoot: url)
+        appleTVWordExport.openVault(identifier)
+        await flashcards.open(vaultRoot: store.root, journalRoot: url)
         guard dailyLessonContext == context else { throw StudyImportError.staleVault }
-        await materials.open(vaultRoot: url, cards: flashcards)
+        await materials.open(vaultRoot: store.root, cards: flashcards)
         guard dailyLessonContext == context else { throw StudyImportError.staleVault }
-        await learning.open(url)
+        await learning.open(store.root)
         guard dailyLessonContext == context else { throw StudyImportError.staleVault }
-        await refreshStudyMaterials()
+        if !warm { await refreshStudyMaterials() }
         guard dailyLessonContext == context else { throw StudyImportError.staleVault }
-        isUsingICloud = iCloud ?? Self.isUbiquitous(url)
         #if targetEnvironment(macCatalyst)
         let bookmarkOptions: URL.BookmarkCreationOptions = [.withSecurityScope]
         #else
@@ -530,19 +704,42 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         #endif
         if remember, let bookmark = try? url.bookmarkData(options: bookmarkOptions, includingResourceValuesForKeys: nil, relativeTo: nil) {
             UserDefaults.standard.set(bookmark, forKey: "vault-bookmark")
+            UserDefaults.standard.set(cloudMode ? identifier : nil, forKey: "bookmark-cloud-vault-id")
+            UserDefaults.standard.set(cloudMode ? url : nil, forKey: "bookmark-cloud-vault-url")
         }
-        let loadedEntries = try await store.list()
+        if !warm {
+            do { try await store.reconcileKnowledge() }
+            catch { if dailyLessonContext == context { knowledgeSearchError = error.localizedDescription } }
+        }
         guard dailyLessonContext == context else { throw StudyImportError.staleVault }
-        entries = loadedEntries
-        do { try await store.reconcileKnowledge() }
-        catch { if dailyLessonContext == context { knowledgeSearchError = error.localizedDescription } }
-        guard dailyLessonContext == context else { throw StudyImportError.staleVault }
-        let presenter = VaultPresenter(url: url, changed: { [weak self] in await self?.refresh() }, moved: { [weak self] old, new in await self?.externalMove(old, to: new) })
+        let presenter = VaultPresenter(url: url, changed: { [weak self] in
+            guard let self, self.store === store else { return }
+            self.scheduleRefresh()
+        }, moved: { [weak self] old, new in
+            guard let self, self.store === store else { return }
+            // The iCloud presenter reports paths in the provider's namespace.
+            // Never remap a local editor into a remote Trash or staging folder.
+            if self.replica != nil { self.scheduleRefresh() }
+            else { await self.externalMove(old, to: new) }
+        })
         self.presenter = presenter; NSFileCoordinator.addFilePresenter(presenter)
+        if cloudMode && cloudFiles is SystemVaultCloudFileAccess {
+            startCloudMetadataQuery(store: provider)
+            let observer = VaultPresenter(url: store.root, changed: { [weak self] in
+                guard let self, self.store === store, self.dailyLessonVaultReady else { return }
+                self.scheduleRefresh()
+            }, moved: { _, _ in })
+            localPresenter = observer
+            NSFileCoordinator.addFilePresenter(observer)
+        }
         if let data = UserDefaults.standard.data(forKey: defaultsKey), let saved = try? JSONDecoder().decode(SavedTabs.self, from: data) {
             tabs = saved.tabs.filter { tab in entries.contains { $0.path == tab.path } }
             for tab in tabs {
                 do {
+                    if cloudMode && !offlineDocuments.contains(tab.path) {
+                        pendingCloudTabs.insert(tab.path)
+                        continue
+                    }
                     guard try await store.isAvailableLocally(tab.path) else { pendingCloudTabs.insert(tab.path); continue }
                     try await load(tab.path)
                 }
@@ -555,23 +752,56 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         } else { tabs = [] }
         guard dailyLessonContext == context else { throw StudyImportError.staleVault }
         dailyLessonVaultReady = true
-        await updateCloudSyncStatus()
+        if warm {
+            Task { [weak self] in
+                guard let self, self.store === store else { return }
+                await self.refresh()
+                await self.restoreDownloadedCloudTabs()
+            }
+        } else { await updateCloudSyncStatus() }
         if !query.isEmpty { search() }
     }
 
     func useDefaultICloudVault() async {
+        guard !isOpeningICloud else { return }
+        isOpeningICloud = true
+        defer { isOpeningICloud = false }
+        let source = store
         guard let cloud = await Self.defaultICloudVaultURL() else {
             error = String(localized: "iCloud Drive недоступен. Войдите в iCloud и включите iCloud Drive.")
             return
         }
         do {
-            try Self.copyLegacyVaultIfNeeded(from: Self.legacyLocalVaultURL, to: cloud)
-            try await openVault(cloud, remember: false, iCloud: true)
+            let inventory = try await Self.cloudInventory(at: cloud)
+            guard store === source else { return }
+            if inventory.isEmpty, let root, !isUsingICloud {
+                await saveAll()
+                guard store === source else { return }
+                guard !sessions.values.contains(where: { $0.isDirty }) else {
+                    throw StudyError.modelUnavailable(String(localized: "Сначала сохраните изменения или разрешите конфликт в текущем хранилище."))
+                }
+                let accessed = root.startAccessingSecurityScopedResource()
+                defer { if accessed { root.stopAccessingSecurityScopedResource() } }
+                _ = try await Task.detached { try Self.copyLegacyVaultIfNeeded(from: root, to: cloud) }.value
+                guard self.store === source else { return }
+            }
+            try await openVault(cloud, remember: false, iCloud: true, cloudInventory: inventory)
+            UserDefaults.standard.set(cloud, forKey: "default-icloud-vault")
+            UserDefaults.standard.set(vaultID, forKey: "default-icloud-vault-id")
             UserDefaults.standard.removeObject(forKey: "vault-bookmark")
-            if entries.isEmpty { try await seed() }
+            error = nil
         } catch {
             self.error = String.localizedStringWithFormat(String(localized: "Не удалось открыть iCloud: %@"), error.localizedDescription)
         }
+    }
+
+    func useLocalVault() async {
+        do {
+            try await openVault(Self.legacyLocalVaultURL, iCloud: false)
+            UserDefaults.standard.removeObject(forKey: "default-icloud-vault")
+            UserDefaults.standard.removeObject(forKey: "default-icloud-vault-id")
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
 
     nonisolated static var legacyLocalVaultURL: URL {
@@ -594,46 +824,84 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true
     }
 
-    /// Preserve an existing on-device vault when upgrading to the iCloud-first
-    /// version. The local copy remains as a recovery copy; migration only runs
-    /// while the cloud document scope has no user-visible content.
+    /// Copy the active local vault into a fresh cloud vault. A cloud vault with
+    /// study data is already occupied even if it has no visible documents.
     @discardableResult
     nonisolated static func copyLegacyVaultIfNeeded(
         from source: URL,
         to destination: URL,
         fileManager: FileManager = .default
     ) throws -> Bool {
+        guard !isSameLocation(source, destination) else { return false }
         guard fileManager.fileExists(atPath: source.path) else { return false }
-        let sourceItems = try fileManager.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent != ".DS_Store" }
-        guard !sourceItems.isEmpty else { return false }
-
         try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
-        let cloudItems = try fileManager.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent != ".DS_Store" && $0.lastPathComponent != ".workspace" }
-        guard cloudItems.isEmpty else { return false }
-
-        for sourceItem in sourceItems {
-            let target = destination.appendingPathComponent(sourceItem.lastPathComponent)
-            try copyMissingItem(from: sourceItem, to: target, fileManager: fileManager)
+        var coordinationError: NSError?
+        var result: Result<Bool, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: source, options: .withoutChanges,
+                                       writingItemAt: destination, options: [], error: &coordinationError) { source, destination in
+            result = Result {
+                let sourceItems = try fileManager.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+                    .filter { $0.lastPathComponent != ".DS_Store" }
+                guard !sourceItems.isEmpty else { return false }
+                let cloudItems = try fileManager.contentsOfDirectory(at: destination, includingPropertiesForKeys: nil)
+                    .filter { $0.lastPathComponent != ".DS_Store" }
+                for item in cloudItems {
+                    guard item.lastPathComponent == ".workspace", try !containsStudyData(item, fileManager: fileManager) else {
+                        return false
+                    }
+                }
+                let staging = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
+                defer { try? fileManager.removeItem(at: staging) }
+                var exported: [URL] = []
+                do {
+                    for item in sourceItems {
+                        try fileManager.copyItem(at: item, to: staging.appendingPathComponent(item.lastPathComponent))
+                    }
+                    for item in sourceItems {
+                        try installStagedVaultItem(staging.appendingPathComponent(item.lastPathComponent),
+                                                   at: destination.appendingPathComponent(item.lastPathComponent),
+                                                   fileManager: fileManager, exported: &exported)
+                    }
+                } catch {
+                    for item in exported.reversed() { try? fileManager.removeItem(at: item) }
+                    throw error
+                }
+                return true
+            }
         }
-        return true
+        if let coordinationError { throw coordinationError }
+        return try result?.get() ?? false
     }
 
-    nonisolated private static func copyMissingItem(from source: URL, to target: URL, fileManager: FileManager) throws {
-        var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: source.path, isDirectory: &isDirectory) else { return }
+    nonisolated private static func containsStudyData(_ url: URL, fileManager: FileManager) throws -> Bool {
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { return true }
+        for child in try fileManager.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+            where child.lastPathComponent != ".DS_Store" {
+            if try containsStudyData(child, fileManager: fileManager) { return true }
+        }
+        return false
+    }
+
+    nonisolated private static func installStagedVaultItem(_ source: URL, at target: URL,
+                                                          fileManager: FileManager, exported: inout [URL]) throws {
         if !fileManager.fileExists(atPath: target.path) {
-            try fileManager.copyItem(at: source, to: target)
+            try fileManager.moveItem(at: source, to: target)
+            exported.append(target)
             return
         }
-        guard isDirectory.boolValue else { return }
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        let sourceValues = try source.resourceValues(forKeys: keys)
+        let targetValues = try target.resourceValues(forKeys: keys)
+        guard sourceValues.isDirectory == true, sourceValues.isSymbolicLink != true,
+              targetValues.isDirectory == true, targetValues.isSymbolicLink != true else {
+            throw CocoaError(.fileWriteFileExists)
+        }
         for child in try fileManager.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
-            try copyMissingItem(
-                from: child,
-                to: target.appendingPathComponent(child.lastPathComponent),
-                fileManager: fileManager
-            )
+            if child.lastPathComponent == ".DS_Store" { continue }
+            try installStagedVaultItem(child, at: target.appendingPathComponent(child.lastPathComponent),
+                                       fileManager: fileManager, exported: &exported)
         }
     }
     private struct SavedTabs: Codable { var tabs: [DocumentTab]; var active: String?; var secondary: String? }
@@ -641,15 +909,48 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         if let data = try? JSONEncoder().encode(SavedTabs(tabs: tabs, active: pendingCloudActivePath ?? activePath, secondary: pendingCloudSecondaryPath ?? secondaryPath)) { UserDefaults.standard.set(data, forKey: defaultsKey) }
     }
     func refresh() async {
-        guard let store, !refreshing else { return }; refreshing = true; defer { refreshing = false }
+        if let refreshTask {
+            refreshPending = true
+            await refreshTask.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                refreshPending = false
+                await refreshCurrentVault()
+            } while refreshPending
+            refreshTask = nil
+        }
+        refreshTask = task
+        await task.value
+    }
+
+    private func refreshCurrentVault() async {
+        guard let store else { return }
         do {
-            entries = try await store.list()
+            if let replica {
+                let result = await replica.sync()
+                guard self.store === store else { return }
+                replicaReport = result
+            }
+            let listed = try await store.list()
             guard self.store === store else { return }
+            if replica != nil {
+                let ready = await store.offlineDocuments(in: listed)
+                guard self.store === store else { return }
+                offlineDocuments = ready
+                lastReplicaCheck = Date()
+            }
+            entries = combineEntries(listed, remote: replicaReport.remote)
+            guard dailyLessonVaultReady else { return }
             for session in sessions.values {
                 if isUsingICloud, (try? await store.isAvailableLocally(session.path)) != true { continue }
                 await session.refresh()
                 guard self.store === store else { return }
             }
+            guard self.store === store else { return }
+            await refreshCloudStudyFiles()
             guard self.store === store else { return }
             await refreshStudyMaterials()
             guard self.store === store else { return }
@@ -659,60 +960,186 @@ struct DocumentTab: Codable, Identifiable, Equatable {
             if let path = activePath { backlinks = try await store.backlinks(to: path) }
             if !query.isEmpty { search() }
             await updateCloudSyncStatus()
-        } catch { self.error = error.localizedDescription }
+        } catch { if self.store === store { self.error = error.localizedDescription } }
+    }
+
+    private static func makeCloudMetadataQuery() -> NSMetadataQuery {
+        let query = NSMetadataQuery()
+        query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope, NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope]
+        query.predicate = NSPredicate(format: "%K LIKE %@", NSMetadataItemFSNameKey, "*")
+        query.notificationBatchingInterval = 1
+        return query
+    }
+
+    private static func cloudInventory(at root: URL) async throws -> [URL] {
+        let query = makeCloudMetadataQuery()
+        let center = NotificationCenter.default
+        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = center.addObserver(forName: .NSMetadataQueryDidFinishGathering, object: query, queue: nil) { _ in
+            continuation.yield(())
+        }
+        defer {
+            query.stop()
+            continuation.finish()
+            center.removeObserver(observer)
+        }
+        let unavailable = StudyError.modelUnavailable(String(localized: "Список файлов iCloud ещё недоступен. Повторите попытку."))
+        guard query.start() else { throw unavailable }
+        let gathered = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await events.first(where: { _ in true }) != nil }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(8))
+                return false
+            }
+            let gathered = await group.next() ?? false
+            group.cancelAll()
+            return gathered
+        }
+        guard gathered else { throw unavailable }
+        let prefix = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        query.disableUpdates()
+        defer { query.enableUpdates() }
+        return query.results.compactMap { result in
+            guard let item = result as? NSMetadataItem,
+                  let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
+                  url.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(prefix) else { return nil }
+            return url
+        }
+    }
+
+    private func startCloudMetadataQuery(store: VaultStore) {
+        let query = Self.makeCloudMetadataQuery()
+        cloudMetadataQuery = query
+        cloudMetadataTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let center = NotificationCenter.default
+            let (updates, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let observers = [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate].map { name in
+                center.addObserver(forName: name, object: query, queue: nil) { _ in continuation.yield(()) }
+            }
+            defer {
+                continuation.finish()
+                for observer in observers { center.removeObserver(observer) }
+            }
+            guard query.start() else { return }
+            for await _ in updates {
+                guard let self, self.cloudMetadataQuery === query, !Task.isCancelled else { return }
+                query.disableUpdates()
+                let cloudOnly = query.results.compactMap { result -> URL? in
+                    guard let item = result as? NSMetadataItem,
+                          item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String ==
+                            NSMetadataUbiquitousItemDownloadingStatusNotDownloaded else { return nil }
+                    return item.value(forAttribute: NSMetadataItemURLKey) as? URL
+                }
+                query.enableUpdates()
+                await store.updateCloudOnlyFiles(cloudOnly)
+                guard self.cloudStore === store else { return }
+                self.scheduleRefresh()
+            }
+        }
+    }
+
+    private func stopCloudMetadataQuery() {
+        cloudMetadataTask?.cancel()
+        cloudMetadataTask = nil
+        cloudMetadataQuery?.stop()
+        cloudMetadataQuery = nil
     }
     func synchronizeWithICloud(path: String? = nil) async {
         guard isUsingICloud, let store, !isRequestingCloudSync else { return }
-        isRequestingCloudSync = true; cloudSyncError = nil
+        isRequestingCloudSync = true; cloudOperationError = nil; cloudDownloadError = nil
         defer { if self.store === store { isRequestingCloudSync = false } }
         await saveAll()
         guard self.store === store else { return }
         if let session = sessions.values.first(where: { $0.isDirty || $0.error != nil || $0.conflictPath != nil }) {
-            cloudSyncError = session.error ?? String(localized: "Сначала сохраните изменения и разрешите конфликт документа.")
-            return
+            cloudOperationError = session.error ?? String(localized: "Сначала сохраните изменения и разрешите конфликт документа.")
         }
         do {
-            let failures = try await store.requestCloudDownloads(path)
+            if let replica { _ = await replica.sync() }
+            guard self.store === store, let cloudStore else { return }
+            let failures = try await cloudStore.requestCloudDownloads(path)
             guard self.store === store else { return }
-            if let first = failures.sorted(by: { $0.key < $1.key }).first { cloudSyncError = first.key + ": " + first.value }
+            cloudDownloadError = downloadError(in: failures)
             await refresh()
             await restoreDownloadedCloudTabs()
-        } catch { if self.store === store { cloudSyncError = error.localizedDescription } }
+        } catch { if self.store === store { cloudDownloadError = error.localizedDescription } }
+    }
+
+    private func downloadError(in failures: [String: String]) -> String? {
+        failures.min(by: { $0.key < $1.key }).map { $0.key + ": " + $0.value }
     }
 
     func updateCloudSyncStatus() async {
         guard isUsingICloud, let store else { return }
         do {
-            let snapshot = try await store.syncSnapshot()
+            guard let cloudStore else { return }
+            let snapshot = try await cloudStore.syncSnapshot()
             guard self.store === store else { return }
             fileSyncStatuses = snapshot.files; cloudSyncStatus = snapshot.overall
+            if snapshot.overall.state == .synced { cloudDownloadError = nil }
         } catch {
             guard self.store === store else { return }
             cloudSyncStatus = .init(.failed, isAvailableLocally: false, detail: error.localizedDescription)
         }
     }
 
+    private func refreshCloudStudyFiles() async {
+        guard isUsingICloud, dailyLessonVaultReady, let store, !refreshingStudyFiles else { return }
+        refreshingStudyFiles = true
+        defer { refreshingStudyFiles = false }
+        for path in OfflineVault.studyNames {
+            do {
+                let version = try await store.studyFileVersion(path)
+                guard self.store === store, dailyLessonVaultReady else { return }
+                guard let version else {
+                    studyFileVersions.removeValue(forKey: path)
+                    continue
+                }
+                guard studyFileVersions[path] != version else { continue }
+                switch path {
+                case "flashcards.json": await flashcards.refreshFromDisk()
+                case "study-state.json": await materials.recover(cards: flashcards, acknowledgeConflicts: false)
+                default: await learning.recover(acknowledge: false)
+                }
+                guard self.store === store, dailyLessonVaultReady else { return }
+                studyFileVersions[path] = version
+            } catch {
+                guard self.store === store else { return }
+                cloudOperationError = error.localizedDescription
+            }
+        }
+    }
+
     /// Runs only while the scene is active. Metadata polling never opens a file.
     func monitorCloudSync() async {
         while !Task.isCancelled {
+            let previous = fileSyncStatuses
             await updateCloudSyncStatus()
-            if dailyLessonVaultReady { await restoreDownloadedCloudTabs() }
+            if isUsingICloud, dailyLessonVaultReady {
+                let due = replica != nil && (lastReplicaCheck.map { Date().timeIntervalSince($0) > 45 } ?? true)
+                if due || previous.mapValues(\.isAvailableLocally) != fileSyncStatuses.mapValues(\.isAvailableLocally) { await refresh() }
+                else { await refreshCloudStudyFiles() }
+                await restoreDownloadedCloudTabs()
+            }
             if isUsingICloud, automaticallyDownloadCloudFiles, let store,
                lastAutomaticDownload.map({ Date().timeIntervalSince($0) >= 60 }) ?? true {
                 lastAutomaticDownload = Date()
                 do {
-                    let failures = try await store.requestCloudDownloads()
+                    guard let cloudStore else { continue }
+                    let failures = try await cloudStore.requestCloudDownloads()
                     guard self.store === store else { continue }
-                    if let first = failures.sorted(by: { $0.key < $1.key }).first { cloudSyncError = first.key + ": " + first.value }
-                } catch { if self.store === store { cloudSyncError = error.localizedDescription } }
+                    cloudDownloadError = downloadError(in: failures)
+                } catch { if self.store === store { cloudDownloadError = error.localizedDescription } }
             }
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            let interval = isUsingICloud && cloudSyncStatus.state != .synced ? 3 : 15
+            do { try await Task.sleep(for: .seconds(interval)) } catch { return }
         }
     }
     private func restoreDownloadedCloudTabs() async {
         guard let store else { return }
         let generation = navigationGeneration
         for path in pendingCloudTabs.sorted() where fileSyncStatuses[path]?.isAvailableLocally == true {
+            guard replica == nil || offlineDocuments.contains(path) else { continue }
             guard tabs.contains(where: { $0.path == path }) else { pendingCloudTabs.remove(path); continue }
             do {
                 try await load(path)
@@ -722,7 +1149,7 @@ struct DocumentTab: Codable, Identifiable, Equatable {
                     if pendingCloudActivePath == path { activePath = path; pendingCloudActivePath = nil }
                     if pendingCloudSecondaryPath == path { secondaryPath = path; pendingCloudSecondaryPath = nil }
                 }
-            } catch { if self.store === store { cloudSyncError = error.localizedDescription } }
+            } catch { if self.store === store { cloudOperationError = error.localizedDescription } }
         }
     }
     private func resetKnowledgeSearch() {
@@ -779,6 +1206,8 @@ struct DocumentTab: Codable, Identifiable, Equatable {
     func open(_ path: String, secondary: Bool = false, pageID: UUID? = nil) async {
         pendingCloudActivePath = nil; pendingCloudSecondaryPath = nil
         let generation = UUID(); navigationGeneration = generation
+        openingPath = path
+        defer { if navigationGeneration == generation { openingPath = nil } }
         if !secondary { sourceNavigation = nil }
         await openDocument(path, secondary: secondary, pageID: pageID, generation: generation)
     }
@@ -793,14 +1222,20 @@ struct DocumentTab: Codable, Identifiable, Equatable {
             if !tabs.contains(where: { $0.path == path }) { tabs.append(DocumentTab(path: path, pageID: pageID)) }
             else if let pageID, let i = tabs.firstIndex(where: { $0.path == path }) { tabs[i].pageID = pageID }
             if secondary { secondaryPath = path } else { activePath = path }
-            let links = try await store?.backlinks(to: path) ?? []
-            guard navigationGeneration == generation else { return }
-            backlinks = links; persistTabs()
+            persistTabs()
+            backlinks = []
+            Task { [weak self, store] in
+                let links = try? await store?.backlinks(to: path)
+                guard let self, self.navigationGeneration == generation else { return }
+                self.backlinks = links ?? []
+            }
         } catch { if navigationGeneration == generation { self.error = error.localizedDescription } }
     }
     func open(_ source: SourceContext) async {
         pendingCloudActivePath = nil; pendingCloudSecondaryPath = nil
         let generation = UUID(); navigationGeneration = generation; sourceNavigation = nil
+        openingPath = source.path
+        defer { if navigationGeneration == generation { openingPath = nil } }
         if let region = source.region,
            (![region.x, region.y, region.width, region.height, region.x + region.width, region.y + region.height].allSatisfy(\.isFinite) || region.width <= 0 || region.height <= 0) {
             error = String(localized: "Некорректная область источника.")
@@ -834,11 +1269,20 @@ struct DocumentTab: Codable, Identifiable, Equatable {
     }
     private func load(_ path: String) async throws {
         guard let store, sessions[path] == nil else { return }
-        if isUsingICloud {
+        if let replica {
+            if !(try await store.hasReplicaFile(path)) {
+                let failures = try await replica.cloud.requestCloudDownloads(path)
+                if let failure = failures.first { throw StudyError.modelUnavailable(failure.key + ": " + failure.value) }
+                await refresh()
+                guard self.store === store, try await store.hasReplicaFile(path) else {
+                    throw StudyError.modelUnavailable("Этой записи ещё нет на устройстве. Подключитесь к сети и нажмите «Скачать для занятий».")
+                }
+            }
+        } else if isUsingICloud {
             let status = try await store.fileSyncStatus(path)
             guard self.store === store else { throw CancellationError() }
             fileSyncStatuses[path] = status
-            if !status.isAvailableLocally || status.state == .outdated {
+            if !status.isAvailableLocally {
                 let failures = try await store.requestCloudDownloads(path)
                 guard self.store === store else { throw CancellationError() }
                 if let failure = failures.first { throw StudyError.modelUnavailable(failure.key + ": " + failure.value) }
@@ -857,16 +1301,17 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         guard self.store === store else { throw CancellationError() }
         let session = DocumentSession(path: path, loaded: loaded, store: store)
         sessions[path] = session
+        if replica != nil, loaded.content.kind != .markdown { offlineDocuments.insert(path) }
         // Run conflict recovery on first open as well as on later presenter
         // notifications. Resolved-but-not-removed versions left by older builds
         // may otherwise never generate a fresh iCloud change callback.
         await session.refresh()
         await session.save()
-        await updateCloudSyncStatus()
         if session.conflictPath != nil { entries = try await store.list() }
     }
     func close(_ path: String) async {
         navigationGeneration = UUID()
+        openingPath = nil
         await sessions[path]?.save()
         guard sessions[path]?.isDirty != true else { error = String(localized: "Документ ещё не сохранён."); return }
         tabs.removeAll { $0.path == path }
@@ -934,6 +1379,7 @@ struct DocumentTab: Codable, Identifiable, Equatable {
     }
     func trash(_ path: String) async {
         navigationGeneration = UUID()
+        openingPath = nil
         func isInsideDeletedItem(_ candidate: String) -> Bool {
             candidate == path || candidate.hasPrefix(path + "/")
         }
@@ -955,6 +1401,7 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         if let chatPath, isInsideDeletedItem(chatPath) { self.chatPath = nil }
         do {
             try await store?.trash(path)
+            entries.removeAll { isInsideDeletedItem($0.path) }
             tabs.removeAll { isInsideDeletedItem($0.path) }
             if let activePath, isInsideDeletedItem(activePath) { self.activePath = tabs.first?.path }
             if let secondaryPath, isInsideDeletedItem(secondaryPath) { self.secondaryPath = nil }
@@ -1055,6 +1502,10 @@ private final class VaultPresenter: NSObject, NSFilePresenter, @unchecked Sendab
     func presentedItemDidChange() { Task { await changed() } }
     func presentedSubitemDidChange(at url: URL) { Task { await changed() } }
     func presentedSubitemDidAppear(at url: URL) { Task { await changed() } }
+    func accommodatePresentedSubitemDeletion(at url: URL, completionHandler: @escaping (Error?) -> Void) {
+        completionHandler(nil)
+        Task { await changed() }
+    }
     func presentedSubitem(at oldURL: URL, didMoveTo newURL: URL) { Task { await moved(oldURL, newURL) } }
     func presentedItemDidMove(to newURL: URL) { if let presentedItemURL { Task { await moved(presentedItemURL, newURL) } } }
 }
@@ -1064,6 +1515,7 @@ private final class VaultPresenter: NSObject, NSFilePresenter, @unchecked Sendab
 private final class CloudSyncPreviewFiles: VaultCloudFileAccess, @unchecked Sendable {
     private let lock = NSLock()
     private var requestedAt: Date?
+    init(complete: Bool = false) { requestedAt = complete ? .distantPast : nil }
     func status(at url: URL) throws -> VaultFileSyncStatus {
         lock.withLock {
             if let requestedAt, Date().timeIntervalSince(requestedAt) >= 1 { return .init(.synced) }

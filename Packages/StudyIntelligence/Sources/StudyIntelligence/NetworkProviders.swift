@@ -25,7 +25,7 @@ public enum NetworkProviders {
             guard let url = URL(string: config.endpoint), ["https", "http"].contains(url.scheme), url.host != nil,
                   url.user == nil, url.password == nil, !config.remoteID.isEmpty else { throw ModelConnectionError.message("Укажите endpoint и model ID в настройках.") }
             return OpenAILanguageModel(baseURL: url, apiKey: APIKeyStore.read(account: config.credentialAccount), model: config.remoteID)
-        case .local: throw ModelConnectionError.message("Локальная модель не является сетевым провайдером.")
+        case .apple, .local: throw ModelConnectionError.message("Локальная модель не является сетевым провайдером.")
         }
     }
 

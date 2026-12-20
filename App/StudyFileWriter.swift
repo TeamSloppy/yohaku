@@ -7,10 +7,71 @@ struct StudyFileSnapshot: Sendable {
     var hasConflict: Bool
 }
 
+struct PracticeReview: Codable, Sendable {
+    var id = UUID()
+    var cardID: UUID
+    var rating: FlashcardRating
+    var date: Date
+}
+
+struct PracticeReviewJournal: Codable, Sendable {
+    var origin = UUID().uuidString
+    var reviews: [PracticeReview] = []
+
+    static func url(for cards: URL, in directory: URL) -> URL {
+        let key = SHA256.hash(data: Data(cards.standardizedFileURL.path.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(key + ".json")
+    }
+
+    static func load(_ url: URL) throws -> Self {
+        do { return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return Self()
+        }
+    }
+
+    func save(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: url, options: .atomic)
+    }
+
+    func applying(to cards: [Flashcard]) -> [Flashcard] {
+        guard !reviews.isEmpty else { return cards }
+        let cardIndices = Dictionary(cards.indices.map { (cards[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        let recordedIndices = Dictionary(reviews.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var result = cards
+        for (index, review) in reviews.enumerated() {
+            guard let cardIndex = cardIndices[review.cardID] else { continue }
+            let original = cards[cardIndex]
+            if let id = original.appliedPracticeReviewIDs?[origin], let appliedIndex = recordedIndices[id], index <= appliedIndex {
+                continue
+            }
+            var card = result[cardIndex]
+            if let lastReview = card.lastReviewAt, lastReview > review.date {
+                // An offline answer still counts, while the newer review keeps its schedule.
+                if review.rating == .forgot { card.failedReviews += 1 }
+                else { card.successfulReviews += 1 }
+            } else {
+                card = FlashcardScheduler.review(card, rating: review.rating, now: review.date)
+            }
+            var receipts = card.appliedPracticeReviewIDs ?? [:]
+            receipts[origin] = review.id
+            card.appliedPracticeReviewIDs = receipts
+            result[cardIndex] = card
+        }
+        return result
+    }
+}
+
 enum StudyFileError: Error, LocalizedError, Equatable {
     case conflict
+    case needsDownload
     var errorDescription: String? {
-        "Карточки изменены вне приложения. Обе версии сохранены. Загрузите сохранённую версию перед продолжением."
+        switch self {
+        case .conflict: "Карточки изменены вне приложения. Обе версии сохранены. Загрузите сохранённую версию перед продолжением."
+        case .needsDownload: "Данные обучения ещё не скачаны из iCloud. Скачайте файлы и попробуйте снова."
+        }
     }
 }
 
@@ -18,6 +79,7 @@ protocol StudyFileWriting: Sendable {
     func load(_ url: URL) async throws -> StudyFileSnapshot
     func write(_ cards: [Flashcard], to url: URL, expectedRevision: String?) async throws -> String
     func recover(_ url: URL) async throws -> StudyFileSnapshot
+    func applyPracticeReviews(_ journal: PracticeReviewJournal, to url: URL) async throws -> StudyFileSnapshot
     func writeImportedCards(_ cards: [Flashcard], to url: URL, expectedRevision: String?,
                             intent: StudyAcceptanceIntent, dependency: StudyStateDependency) async throws -> String
     func writeReviewedCards(_ cards: [Flashcard], to url: URL, expectedRevision: String?,
@@ -25,6 +87,10 @@ protocol StudyFileWriting: Sendable {
     func verifyLessonCards(_ cards: [Flashcard], at url: URL, expectedRevision: String?, dependency: StudyStateDependency) async throws
 }
 extension StudyFileWriting {
+    func applyPracticeReviews(_ journal: PracticeReviewJournal, to url: URL) async throws -> StudyFileSnapshot {
+        throw StudyImportError.unavailable
+    }
+
     func verifyLessonCards(_ cards: [Flashcard], at url: URL, expectedRevision: String?, dependency: StudyStateDependency) async throws {
         throw StudyImportError.unavailable
     }
@@ -58,6 +124,27 @@ actor StudyFileWriter: StudyFileWriting, StudyStateFileWriting {
         let candidate = try Self.encode(cards)
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         return try coordinated(url, writing: true) { try replace(candidate, at: $0, expectedRevision: expectedRevision) }
+    }
+
+    func applyPracticeReviews(_ journal: PracticeReviewJournal, to url: URL) async throws -> StudyFileSnapshot {
+        do {
+            return try coordinated(url, writing: true) { url in
+                guard let current = try read(url) else { throw CocoaError(.fileNoSuchFile) }
+                let original = try decode(current)
+                let cards = journal.applying(to: original)
+                // Keep recoverable copies before replacing the current file. Reviews edit only scheduling fields.
+                try recoverConflicts(url)
+                let data: Data
+                if cards != original {
+                    data = try Self.encode(cards)
+                    try data.write(to: url, options: .atomic)
+                } else { data = current }
+                return StudyFileSnapshot(cards: cards, revision: digest(data), hasConflict: false)
+            }
+        } catch StudyFileError.needsDownload {
+            try? fm.startDownloadingUbiquitousItem(at: url)
+            throw StudyFileError.needsDownload
+        }
     }
 
     func recover(_ url: URL) throws -> StudyFileSnapshot {
@@ -99,7 +186,9 @@ actor StudyFileWriter: StudyFileWriting, StudyStateFileWriting {
         }
         let candidate = try Self.encode(cards)
         var failure: NSError?, result: Result<String, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: dependency.url, options: [], writingItemAt: url, options: .forReplacing, error: &failure) { stateURL, cardURL in
+        try requireLocalData(dependency.url)
+        try requireLocalData(url)
+        NSFileCoordinator().coordinate(readingItemAt: dependency.url, options: [], writingItemAt: url, options: [], error: &failure) { stateURL, cardURL in
             result = Result {
                 guard let data = try read(stateURL) else { throw StudyImportError.dependencyChanged }
                 let state = try StudyMaterialState.decode(data)
@@ -121,7 +210,9 @@ actor StudyFileWriter: StudyFileWriting, StudyStateFileWriting {
         }
         let candidate = try Self.encode(cards)
         var failure: NSError?, result: Result<String, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: dependency.url, options: [], writingItemAt: url, options: .forReplacing, error: &failure) { stateURL, cardURL in
+        try requireLocalData(dependency.url)
+        try requireLocalData(url)
+        NSFileCoordinator().coordinate(readingItemAt: dependency.url, options: [], writingItemAt: url, options: [], error: &failure) { stateURL, cardURL in
             result = Result {
                 guard let data = try read(stateURL) else { throw StudyImportError.dependencyChanged }
                 let state = try StudyMaterialState.decode(data)
@@ -143,7 +234,9 @@ actor StudyFileWriter: StudyFileWriting, StudyStateFileWriting {
         }
         let candidate = try Self.encode(cards)
         var failure: NSError?, result: Result<Void, Error>?
-        NSFileCoordinator().coordinate(readingItemAt: dependency.url, options: [], writingItemAt: url, options: .forReplacing, error: &failure) { stateURL, cardURL in
+        try requireLocalData(dependency.url)
+        try requireLocalData(url)
+        NSFileCoordinator().coordinate(readingItemAt: dependency.url, options: [], writingItemAt: url, options: [], error: &failure) { stateURL, cardURL in
             result = Result {
                 guard let data = try read(stateURL) else { throw StudyImportError.dependencyChanged }
                 _ = try StudyMaterialState.decode(data)
@@ -186,11 +279,24 @@ actor StudyFileWriter: StudyFileWriting, StudyStateFileWriting {
         for version in versions { version.isResolved = true; try? version.remove() }
     }
 
+    private func requireLocalData(_ url: URL) throws {
+        if fm.fileExists(atPath: OfflineVault.unavailableMarker(for: url).path) { throw StudyFileError.needsDownload }
+        var probe = url
+        probe.removeCachedResourceValue(forKey: .ubiquitousItemDownloadingStatusKey)
+        let values = try? probe.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+        let placeholder = url.deletingLastPathComponent().appendingPathComponent("." + url.lastPathComponent + ".icloud")
+        if values?.ubiquitousItemDownloadingStatus == .notDownloaded || fm.fileExists(atPath: placeholder.path) {
+            throw StudyFileError.needsDownload
+        }
+    }
     private func read(_ url: URL) throws -> Data? {
+        try requireLocalData(url)
         do { return try Data(contentsOf: url) }
-        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
-            // An iCloud placeholder is not an empty library.
-            if (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true { throw error }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            try requireLocalData(url)
+            if (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true {
+                throw StudyFileError.needsDownload
+            }
             return nil
         }
     }
@@ -210,11 +316,12 @@ actor StudyFileWriter: StudyFileWriting, StudyStateFileWriting {
         NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? []
     }
     private func coordinated<T>(_ url: URL, writing: Bool, _ body: (URL) throws -> T) throws -> T {
+        try requireLocalData(url)
         var coordinationError: NSError?
         var result: Result<T, Error>?
         let coordinator = NSFileCoordinator()
         if writing {
-            coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { coordinatedURL in
+            coordinator.coordinate(writingItemAt: url, options: [], error: &coordinationError) { coordinatedURL in
                 result = Result { try body(coordinatedURL) }
             }
         } else {

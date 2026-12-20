@@ -13,11 +13,18 @@ struct StudyWidgetCard: Codable, Equatable, Identifiable, Sendable {
 
 struct StudyWidgetSnapshot: Codable, Equatable, Sendable {
     var cards: [StudyWidgetCard] = []
+    // Snapshots from versions before the preference default to hidden.
+    var showsReading: Bool? = nil
 
     func card(at date: Date) -> StudyWidgetCard? {
         guard !cards.isEmpty else { return nil }
         let hour = Int(floor(date.timeIntervalSince1970 / 3600))
-        return cards[((hour % cards.count) + cards.count) % cards.count]
+        var card = cards[((hour % cards.count) + cards.count) % cards.count]
+        if showsReading != true {
+            card.reading = ""
+            card.readingImage = nil
+        }
+        return card
     }
 
     static func entryDates(from now: Date, calendar: Calendar = .current) -> [Date] {

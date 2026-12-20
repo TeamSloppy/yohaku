@@ -6,6 +6,45 @@ import UIKit
 @testable import Yohaku
 
 @MainActor @Suite(.serialized) struct EditorTests {
+    @Test func writingFocusRefitsOnlyWhenSheetWasFitted() async throws {
+        let session = try await document(.notebook)
+        let surface = PencilSurfaceView(session: session, pageID: session.content.pages[0].id)
+        surface.frame = CGRect(x: 0, y: 0, width: 320, height: 700)
+        surface.layoutIfNeeded()
+        surface.frame.size.width = 402
+        surface.layoutIfNeeded()
+        #expect(abs(surface.canvas.zoomScale * session.content.pages[0].width - 402) < 1)
+        surface.canvas.zoomScale = 1.25
+        surface.frame.size.width = 320
+        surface.layoutIfNeeded()
+        #expect(abs(surface.canvas.zoomScale - 1.25) < 0.01)
+    }
+
+    @Test func missingInkNeverOverwritesDocumentAndCanBeRetried() async throws {
+        let session = try await document(.notebook)
+        let pageID = session.content.pages[0].id
+        session.edit { $0.pages[0].drawingFile = "assets/absent.drawing" }
+        let surface = PencilSurfaceView(session: session, pageID: pageID)
+        for _ in 0..<100 where session.error == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(session.error != nil)
+        #expect(!surface.canvas.isUserInteractionEnabled)
+        surface.finish()
+        #expect(session.content.pages[0].drawingFile == "assets/absent.drawing")
+        let name = session.addAsset(PKDrawing().dataRepresentation(), extension: "drawing")
+        session.edit { $0.pages[0].drawingFile = name }
+        session.error = nil
+        surface.updateContent()
+        for _ in 0..<100 where !surface.canvas.isUserInteractionEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(surface.canvas.isUserInteractionEnabled)
+        #expect(session.error == nil)
+        surface.setFingerDrawing(true)
+        #expect(surface.canvas.drawingPolicy == .anyInput)
+        #if !targetEnvironment(macCatalyst)
+        surface.setFingerDrawing(false)
+        #expect(surface.canvas.drawingPolicy == .pencilOnly)
+        #endif
+    }
+
     @Test func suspendedCanvasDoesNotStealTextFieldFocusOnUpdates() async throws {
         let session = try await document(.notebook)
         let surface = PencilSurfaceView(session: session, pageID: session.content.pages[0].id)
@@ -125,6 +164,24 @@ import UIKit
         try Data("new local note".utf8).write(to: local.appendingPathComponent("Other.md"))
         #expect(try !WorkspaceModel.copyLegacyVaultIfNeeded(from: local, to: cloud))
         #expect(!FileManager.default.fileExists(atPath: cloud.appendingPathComponent("Other.md").path))
+    }
+
+    @Test func migrationLeavesACloudVaultWithOnlyCardsIntact() throws {
+        let temporary = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let local = temporary.appendingPathComponent("Local", isDirectory: true)
+        let cloud = temporary.appendingPathComponent("Cloud", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let fm = FileManager.default
+        try fm.createDirectory(at: local, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cloud.appendingPathComponent(".workspace"), withIntermediateDirectories: true)
+        let cloudCards = cloud.appendingPathComponent(".workspace/.flashcards.json.icloud")
+        try Data("remote placeholder".utf8).write(to: cloudCards)
+        try Data("local note".utf8).write(to: local.appendingPathComponent("Local.md"))
+
+        #expect(try !WorkspaceModel.copyLegacyVaultIfNeeded(from: local, to: cloud))
+        #expect(!fm.fileExists(atPath: cloud.appendingPathComponent("Local.md").path))
+        #expect(fm.fileExists(atPath: local.appendingPathComponent("Local.md").path))
+        #expect(fm.fileExists(atPath: cloudCards.path))
     }
     @Test func regionImageCompositesObjectsAtWorldCoordinates() async throws {
         let session = try await document(.notebook)

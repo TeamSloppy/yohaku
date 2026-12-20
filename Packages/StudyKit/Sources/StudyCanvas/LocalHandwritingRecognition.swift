@@ -58,21 +58,40 @@ public enum LocalHandwritingRecognition {
     public static func recognize(_ snapshot: KnowledgeSourceSnapshot,
                                  language: LocalRecognitionLanguage) async throws -> LocalRecognitionOutput {
         try Task.checkCancellation()
+        let raster = try await render(snapshot)
+        let observations = try await recognize(raster, language: language)
+        let configuration = [snapshot.fingerprint, engineVersion, language.rawValue,
+                             "correction=true", "minimumTextHeight=0.008", "max=2048/4000000"].joined(separator: "|")
+        let fingerprint = SHA256.hash(data: Data(configuration.utf8)).map { String(format: "%02x", $0) }.joined()
+        return LocalRecognitionOutput(source: snapshot.source, sourceFingerprint: snapshot.sourceFingerprint,
+            snapshotFingerprint: snapshot.fingerprint, runFingerprint: fingerprint, engineVersion: engineVersion,
+            requestedLanguage: language, recognitionLanguages: language.recognitionLanguages,
+            state: observations.isEmpty ? .empty : .complete, observations: observations)
+    }
+
+    /// Use the exact same crop shown in the study confirmation sheet.
+    public static func recognizeStudyImage(_ png: Data, region: Rect) async throws -> [LocalRecognitionObservation] {
+        try validate(region)
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...maximumDimension).contains(width), (1...maximumDimension).contains(height) else {
+            throw LocalRecognitionError.renderFailed
+        }
+        let raster = LocalRecognitionRaster(pngData: png, region: region, pixelWidth: width, pixelHeight: height)
+        return try await recognize(raster, language: .japanese)
+    }
+
+    private static func recognize(_ raster: LocalRecognitionRaster, language: LocalRecognitionLanguage) async throws -> [LocalRecognitionObservation] {
         let cancellation = RecognitionCancellation()
         return try await withTaskCancellationHandler {
-            let raster = try await render(snapshot)
             try Task.checkCancellation()
             let observations = try await Task.detached(priority: .userInitiated) {
                 try perform(raster, language: language, cancellation: cancellation)
             }.value
             try Task.checkCancellation()
-            let configuration = [snapshot.fingerprint, engineVersion, language.rawValue,
-                                 "correction=true", "minimumTextHeight=0.008", "max=2048/4000000"].joined(separator: "|")
-            let fingerprint = SHA256.hash(data: Data(configuration.utf8)).map { String(format: "%02x", $0) }.joined()
-            return LocalRecognitionOutput(source: snapshot.source, sourceFingerprint: snapshot.sourceFingerprint,
-                snapshotFingerprint: snapshot.fingerprint, runFingerprint: fingerprint, engineVersion: engineVersion,
-                requestedLanguage: language, recognitionLanguages: language.recognitionLanguages,
-                state: observations.isEmpty ? .empty : .complete, observations: observations)
+            return observations
         } onCancel: { cancellation.cancel() }
     }
 

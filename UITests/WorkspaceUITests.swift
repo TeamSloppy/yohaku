@@ -182,7 +182,7 @@ import XCTest
     }
 
     func testTodayExactSelectionAndDuration() throws {
-        let app = XCUIApplication(); app.launchArguments = ["--ui-testing", "--today-study-fixture"]; app.launchAtWorkspaceMenu()
+        let app = XCUIApplication(); app.launchArguments = ["--ui-testing", "--today-study-fixture", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]; app.launchAtWorkspaceMenu()
         XCTAssertTrue(app.buttons["open-today"].waitForExistence(timeout: 15)); app.buttons["open-today"].tap()
         let duration = app.segmentedControls["today-duration"]
         XCTAssertTrue(duration.waitForExistence(timeout: 8))
@@ -536,6 +536,32 @@ import XCTest
         XCTAssertFalse(repeatMistakes.exists)
     }
 
+    func testLongRevealedFlashcardScrollsWithoutSubmittingAnAnswer() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing"]
+        app.launchAtWorkspaceMenu()
+        try openStudyLibrary(app)
+        let translation = String(repeating: "A long translation with additional context. ", count: 13) + "End of translation."
+        try addTextCard(app, word: "猫", translation: translation)
+        app.buttons["study-flashcards"].tap()
+        startSelectedPractice(app)
+        app.buttons["reveal-flashcard"].tap()
+
+        let rate = app.buttons["rate-flashcard-Помню"]
+        XCTAssertTrue(rate.waitForExistence(timeout: 8))
+        let details = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Пример, заметки")).firstMatch
+        let scroll = app.scrollViews["study-card-scroll"]
+        let top = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        let bottom = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        if !details.isHittable { top.press(forDuration: 0.05, thenDragTo: bottom) }
+        if !details.isHittable { top.press(forDuration: 0.05, thenDragTo: bottom) }
+        XCTAssertTrue(details.isHittable)
+        XCTAssertTrue(rate.isHittable)
+        XCTAssertTrue(app.staticTexts["study-session-counts"].label.hasSuffix(": 0"))
+        rate.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["study-complete"].waitForExistence(timeout: 8))
+    }
+
     func testQuizIncorrectChoiceReturnsInSecondRound() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"]
@@ -577,6 +603,90 @@ import XCTest
         XCTAssertTrue(app.descendants(matching: .any)["study-complete"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["study-repeat-mistakes"].exists)
         try captureToday(app, name: "quiz-celebration")
+    }
+
+    func testKanaPracticeRequiresKanaAndAutomaticallyChecksTheAnswer() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing"]
+        app.launchAtWorkspaceMenu()
+        try openStudyLibrary(app)
+        try addTextCard(app, word: "ねこ", translation: "кошка")
+        try addTextCard(app, word: "犬", translation: "собака")
+        app.segmentedControls["study-practice-mode"].buttons.element(boundBy: 2).tap()
+        app.buttons["study-flashcards"].tap()
+        XCTAssertTrue(app.staticTexts["study-selected-count"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["study-selected-count"].label.hasSuffix(": 1"))
+        startSelectedPractice(app)
+
+        let prompt = app.descendants(matching: .any)["study-prompt"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
+        XCTAssertEqual(prompt.label, "кошка")
+        let input = app.textFields["study-kana-response"]
+        let check = app.buttons["study-check-answer"]
+        XCTAssertTrue(input.isHittable)
+        XCTAssertFalse(check.isEnabled)
+        input.tap()
+        input.typeText("a")
+        XCTAssertFalse(check.isEnabled)
+        input.typeText(XCUIKeyboardKey.delete.rawValue + "ネコ")
+        XCTAssertTrue(check.isEnabled)
+        check.tap()
+        XCTAssertEqual(app.staticTexts["study-kana-answer"].label, "ねこ")
+        XCTAssertFalse(app.descendants(matching: .any)["study-answer-incorrect"].exists)
+        app.buttons["quiz-next"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["study-complete"].waitForExistence(timeout: 8))
+    }
+
+    func testGuidedPracticeCombinesTranslationKanaTilesAndTyping() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing"]
+        app.launchAtWorkspaceMenu()
+        try openStudyLibrary(app)
+        let translations = ["ねこ": "кошка", "いぬ": "собака", "とり": "птица"]
+        for (word, translation) in translations { try addTextCard(app, word: word, translation: translation) }
+        app.segmentedControls["study-practice-mode"].buttons.element(boundBy: 3).tap()
+        app.buttons["study-flashcards"].tap()
+        startSelectedPractice(app)
+
+        let prompt = app.descendants(matching: .any)["study-prompt"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
+        let translation = try XCTUnwrap(translations[prompt.label])
+        let choices = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "quiz-choice-"))
+        let check = app.buttons["study-check-answer"]
+        let next = app.buttons["quiz-next"]
+        try XCTUnwrap(choices.allElementsBoundByIndex.first { $0.label == translation }).tap()
+        XCTAssertFalse(next.exists)
+        check.tap()
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        next.tap()
+
+        let tiles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "study-kana-tile-"))
+        XCTAssertTrue(tiles.firstMatch.waitForExistence(timeout: 8))
+        let word = try XCTUnwrap(translations.first { $0.value == prompt.label }?.key)
+        XCTAssertFalse(check.isEnabled)
+        for letter in word {
+            try XCTUnwrap(tiles.allElementsBoundByIndex.first { $0.label == String(letter) && $0.isEnabled }).tap()
+        }
+        XCTAssertTrue(check.isEnabled)
+        check.tap()
+        XCTAssertFalse(app.descendants(matching: .any)["study-answer-incorrect"].exists)
+        XCTAssertEqual(app.staticTexts["study-kana-answer"].label, word)
+        next.tap()
+
+        let input = app.textFields["study-kana-response"]
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        let lastWord = try XCTUnwrap(translations.first { $0.value == prompt.label }?.key)
+        app.buttons["study-skip-answer"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["study-answer-incorrect"].exists)
+        next.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["study-round"].label.contains("2"))
+        input.tap()
+        input.typeText(lastWord)
+        check.tap()
+        XCTAssertFalse(app.descendants(matching: .any)["study-answer-incorrect"].exists)
+        next.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["study-complete"].waitForExistence(timeout: 8))
     }
 
     func testWordSearchFiltersCardsAndClearsResults() throws {
@@ -690,19 +800,21 @@ import XCTest
         app.buttons["study-browse-practice"].tap()
         let prompt = app.descendants(matching: .any)["study-prompt"].firstMatch
         XCTAssertTrue(prompt.waitForExistence(timeout: 8))
-        for expected in ["いぬ", "とり"] {
-            XCTAssertEqual(prompt.label, expected)
+        var checkedWords: [String] = []
+        for _ in 0..<2 {
+            XCTAssertTrue(app.buttons["reveal-flashcard"].waitForExistence(timeout: 8))
+            checkedWords.append(prompt.label)
             // The library stays mounted behind the full-screen cover; its text must not be visible.
             XCTAssertFalse(app.staticTexts["собака"].firstMatch.isHittable)
             XCTAssertFalse(app.staticTexts["птица"].firstMatch.isHittable)
             app.buttons["reveal-flashcard"].tap()
             app.buttons["rate-flashcard-Помню"].tap()
-            if expected == "いぬ" { XCTAssertTrue(app.buttons["reveal-flashcard"].waitForExistence(timeout: 8)) }
         }
+        XCTAssertEqual(Set(checkedWords), ["いぬ", "とり"])
         XCTAssertTrue(app.descendants(matching: .any)["study-complete"].waitForExistence(timeout: 8))
         app.buttons["study-continue"].tap()
         XCTAssertTrue(prompt.waitForExistence(timeout: 8))
-        XCTAssertEqual(prompt.label, "いぬ") // The selected new words remain in this session after review.
+        XCTAssertEqual(prompt.label, checkedWords.last) // The same two words are checked in a different order.
         app.buttons["close-study"].tap()
         app.buttons["study-flashcards"].tap()
         XCTAssertTrue(app.staticTexts["study-selected-count"].waitForExistence(timeout: 8))
@@ -863,11 +975,17 @@ import XCTest
 
     func testHuggingFaceCatalogAndDeviceProfileControls() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
         app.launchAtWorkspaceMenu()
         let settings = app.buttons["open-model-settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 15)); settings.tap()
         let hub = app.buttons["open-huggingface-catalog"]
+        if !hub.exists {
+            let picker = app.buttons["model-provider-picker"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 5)); picker.tap()
+            let mlx = app.buttons["На устройстве · MLX"]
+            XCTAssertTrue(mlx.waitForExistence(timeout: 5)); mlx.tap()
+        }
         XCTAssertTrue(hub.waitForExistence(timeout: 8))
         if !hub.isHittable { app.swipeUp() }
         hub.tap()

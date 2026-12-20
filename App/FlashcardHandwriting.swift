@@ -233,6 +233,7 @@ struct FlashcardFieldContent: View {
     let text: String
     let drawing: Data?
     var maxHeight: CGFloat = 120
+    var japaneseSize: CGFloat = 17
 
     var body: some View {
         VStack(spacing: 6) {
@@ -246,18 +247,31 @@ struct FlashcardFieldContent: View {
                     .background(.white, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityLabel(text.isEmpty ? "Рукописная запись" : text)
             }
-            if !text.isEmpty { Text(text) }
+            if !text.isEmpty { StudyTypography.label(text, size: japaneseSize) }
         }
     }
 }
 
 @MainActor enum FlashcardInkRenderer {
+    private static let previews: NSCache<NSData, UIImage> = {
+        let cache = NSCache<NSData, UIImage>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 20 * 1024 * 1024
+        return cache
+    }()
+
     static func image(from data: Data) -> UIImage? {
+        if let cached = previews.object(forKey: data as NSData) { return cached }
         guard let ink = try? PKDrawing(data: data), !ink.strokes.isEmpty else { return nil }
         // PencilKit adapts ink to the current appearance. Card paper stays white.
         var image: UIImage?
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-            image = ink.image(from: ink.bounds.insetBy(dx: -12, dy: -12), scale: 2)
+            let bounds = ink.bounds.insetBy(dx: -12, dy: -12)
+            guard !bounds.isEmpty, bounds.width.isFinite, bounds.height.isFinite else { return }
+            image = ink.image(from: bounds, scale: min(2, 1600 / max(bounds.width, bounds.height)))
+        }
+        if let image, let cg = image.cgImage {
+            previews.setObject(image, forKey: data as NSData, cost: cg.bytesPerRow * cg.height + data.count)
         }
         return image
     }

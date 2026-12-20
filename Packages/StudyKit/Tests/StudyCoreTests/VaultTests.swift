@@ -122,6 +122,11 @@ struct VaultTests {
         // after deletion, even when no list refresh happened in between.
         try await store.create("Возвращается.md", kind: .markdown, text: "new")
         #expect(try await store.load("Возвращается.md").content.markdown == "new")
+
+        let trash = try await store.fileURL(".workspace/trash")
+        let archived = try FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil)
+        let versions = try archived.map { try String(contentsOf: $0.appendingPathComponent("Возвращается.md"), encoding: .utf8) }
+        #expect(Set(versions) == ["old", "late iCloud copy"])
     }
     @MainActor @Test func missingDrawingReferenceRecoversNonemptyOrphanAndPersistsRepair() async throws {
         let store = try await vault()

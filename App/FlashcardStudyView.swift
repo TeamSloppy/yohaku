@@ -3,10 +3,13 @@ import SwiftUI
 struct FlashcardStudyView: View {
     @Bindable var store: FlashcardStore
     let mode: FlashcardPracticeMode
+    @Binding var previousOrder: [UUID]
+    var filter = PracticeFilter()
     var suppliedExercises: [FlashcardExercise]? = nil
     var suppliedMaterials: () -> [StudyMaterialRecord]? = { nil }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .largeTitle) private var promptSize = 42.0
     @State private var session = FlashcardPracticeSession()
     @State private var started = false
     @State private var browsing: FlashcardBrowseSession?
@@ -16,28 +19,51 @@ struct FlashcardStudyView: View {
     @State private var response = ""
     @State private var responseDrawing: Data?
     @State private var handwritingTools = FlashcardDrawingTools()
-    @State private var quiz: FlashcardQuizQuestion?
+    @State private var question: FlashcardPracticeQuestion?
+    @State private var practiceVocabulary: [Flashcard] = []
+    @State private var guidedPositions: [UUID: Int] = [:]
     @State private var selectedChoice: FlashcardQuizChoice?
+    @State private var selectedTiles: [Int] = []
+    @State private var showsDetails = false
     @State private var dragOffset = CGSize.zero
     @State private var submitting = false
-    @State private var saveError: String?
+    @State private var practiceVault: URL?
+    @State private var reviewSavedLocally = true
     @State private var cardToShare: Flashcard?
     @FocusState private var responseFocused: Bool
 
     private var exercise: FlashcardExercise? { session.current }
     private var canSwipe: Bool { mode == .cards && revealed && !submitting }
+    private var canCheck: Bool {
+        switch question {
+        case .translation: selectedChoice != nil
+        case .kana: FlashcardAnswer.kanaText(response) != nil
+        case .kanaTiles(let kana, _): selectedTiles.count == kana.letterCount
+        case nil: false
+        }
+    }
+
     private var incorrectResponse: Bool {
+        switch question {
+        case .translation(let quiz): return selectedChoice.map { !quiz.isCorrect($0) } ?? true
+        case .kana(let kana): return !kana.matches(response)
+        case .kanaTiles(let kana, let tiles): return !kana.matches(tileResponse(from: tiles))
+        case nil: break
+        }
         guard let exercise else { return false }
-        if let selectedChoice, let quiz { return !quiz.isCorrect(selectedChoice) }
         return exercise.mode != .recognition && !response.isEmpty &&
             !FlashcardAnswer.matches(response, card: exercise.card)
+    }
+
+    private func tileResponse(from tiles: [Character]) -> String {
+        String(selectedTiles.map { tiles[$0] })
     }
 
     var body: some View {
         NavigationStack {
             Group {
                 if !started, suppliedExercises == nil {
-                    FlashcardStudySetupView(store: store, mode: mode) { exercises, browse, prompt in
+                    FlashcardStudySetupView(store: store, mode: mode, filter: filter) { exercises, browse, prompt in
                         selectedExercises = exercises
                         promptStyle = prompt
                         started = true
@@ -49,27 +75,24 @@ struct FlashcardStudyView: View {
                 } else if let exercise {
                     VStack(spacing: 12) {
                         progress
-                        if !responseFocused {
-                            cardDeck(exercise)
-                                .padding(.horizontal, 24).padding(.top, 16)
-                        }
-                        ScrollView {
-                            VStack(spacing: 20) {
-                                if responseFocused { cardDeck(exercise) }
-                                if !revealed, exercise.card.handwriting?.japanese != nil { responseInput(exercise) }
-                                if mode == .quiz, let quiz { quizChoices(quiz) }
-                                if revealed { details(exercise.card) }
+                        ViewThatFits(in: .vertical) {
+                            studyContent(exercise, allowsUpwardSwipe: true)
+                                .fixedSize(horizontal: false, vertical: true)
+                            ScrollView {
+                                studyContent(exercise, allowsUpwardSwipe: false)
                             }
-                            .id("\(exercise.id)-\(session.round)")
-                            .frame(maxWidth: 620)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 24).padding(.vertical, 16)
+                            .scrollDismissesKeyboard(.interactively)
+                            .accessibilityIdentifier("study-card-scroll")
                         }
-                        .scrollDismissesKeyboard(.interactively)
+                        .id("\(exercise.id)-\(session.round)")
+                        .frame(maxHeight: .infinity, alignment: .top)
                     }
                     .safeAreaInset(edge: .bottom) {
                         VStack(spacing: 12) {
-                            if !revealed, exercise.card.handwriting?.japanese == nil { responseInput(exercise) }
+                            reviewSaveNotice
+                            if !revealed, mode != .cards || exercise.card.handwriting?.japanese == nil {
+                                responseInput(exercise)
+                            }
                             controls(exercise)
                         }
                             .frame(maxWidth: 620).frame(maxWidth: .infinity)
@@ -105,9 +128,6 @@ struct FlashcardStudyView: View {
             .sheet(item: $cardToShare) { card in FlashcardShareSheet(card: card) }
             .onAppear { start() }
             .onDisappear { handwritingTools.hide() }
-            .alert("Не удалось сохранить ответ", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
-                Button("OK", role: .cancel) { saveError = nil }
-            } message: { Text(saveError ?? "") }
         }
     }
 
@@ -129,72 +149,122 @@ struct FlashcardStudyView: View {
         .padding(.horizontal, 24).padding(.top, 12)
     }
 
-    private func cardDeck(_ exercise: FlashcardExercise) -> some View {
-        ZStack {
-            if session.index + 1 < session.queue.count || !session.mistakes.isEmpty {
-                RoundedRectangle(cornerRadius: 26).fill(Palette.surface.opacity(0.6))
-                    .padding(.horizontal, 16).offset(y: 12)
-                RoundedRectangle(cornerRadius: 26).fill(Palette.surface.opacity(0.8))
-                    .padding(.horizontal, 8).offset(y: 6)
-            }
-            cardFace(exercise)
-                .padding(24)
-                .frame(maxWidth: .infinity, minHeight: 280)
-                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 26))
-                .overlay(alignment: .topTrailing) {
-                    if let rating = FlashcardSwipe.rating(x: dragOffset.width, y: dragOffset.height) {
-                        Text(ratingTitle(rating)).font(.headline)
-                            .padding(12).background(ratingTint(rating).opacity(0.15), in: Capsule())
-                            .foregroundStyle(ratingTint(rating)).padding(12)
-                    }
-                }
-                .shadow(color: .black.opacity(0.08), radius: 18, y: 8)
-                .rotationEffect(.degrees(reduceMotion ? 0 : Double(dragOffset.width / 24)))
-                .offset(reduceMotion ? .zero : dragOffset)
-                .contentShape(RoundedRectangle(cornerRadius: 26))
-                .highPriorityGesture(swipeGesture, including: canSwipe ? .all : .none)
+    private func studyContent(_ exercise: FlashcardExercise, allowsUpwardSwipe: Bool) -> some View {
+        VStack(spacing: 20) {
+            cardDeck(exercise, allowsUpwardSwipe: allowsUpwardSwipe)
+            if !revealed, mode == .cards, exercise.card.handwriting?.japanese != nil { responseInput(exercise) }
+            if case .translation(let quiz) = question { quizChoices(quiz) }
+            if case .kanaTiles(let kana, let tiles) = question { tileChoices(tiles, limit: kana.letterCount) }
+            if revealed { details(exercise.card) }
         }
-        .padding(.bottom, 12)
+        .frame(maxWidth: 620)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24).padding(.vertical, 16)
     }
 
-    private func cardFace(_ exercise: FlashcardExercise) -> some View {
+    private func cardDeck(_ exercise: FlashcardExercise, allowsUpwardSwipe: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 26)
+        let face = cardFace(exercise, allowsUpwardSwipe: allowsUpwardSwipe)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(24)
+            .frame(maxWidth: .infinity, minHeight: mode == .kana || mode == .guided ? 144 : 280)
+            .background(Palette.surface, in: shape)
+            .overlay(alignment: .topTrailing) {
+                if let rating = FlashcardSwipe.rating(x: dragOffset.width, y: dragOffset.height) {
+                    Text(ratingTitle(rating)).font(.headline)
+                        .padding(12).background(ratingTint(rating).opacity(0.15), in: Capsule())
+                        .foregroundStyle(ratingTint(rating)).padding(12)
+                }
+            }
+            .shadow(color: .black.opacity(0.08), radius: 18, y: 8)
+            .rotationEffect(.degrees(reduceMotion ? 0 : Double(dragOffset.width / 24)))
+            .offset(reduceMotion ? .zero : dragOffset)
+            .contentShape(shape)
+
+        return Group {
+            if allowsUpwardSwipe {
+                face.highPriorityGesture(swipeGesture(allowsUpwardSwipe: true), including: canSwipe ? .all : .none)
+            } else {
+                face.simultaneousGesture(swipeGesture(allowsUpwardSwipe: false), including: canSwipe ? .all : .none)
+            }
+        }
+            .background {
+                if session.index + 1 < session.queue.count || !session.mistakes.isEmpty {
+                    ZStack {
+                        shape.fill(Palette.surface.opacity(0.6)).padding(.horizontal, 16).offset(y: 12)
+                        shape.fill(Palette.surface.opacity(0.8)).padding(.horizontal, 8).offset(y: 6)
+                    }
+                }
+            }
+            .padding(.bottom, 12)
+    }
+
+    private func cardFace(_ exercise: FlashcardExercise, allowsUpwardSwipe: Bool) -> some View {
         VStack(spacing: 16) {
-            Label(exerciseTitle(exercise.mode), systemImage: mode == .quiz ? "list.bullet" : exerciseIcon(exercise.mode))
+            Label(exerciseTitle(exercise.mode), systemImage: questionIcon(for: exercise.mode))
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            FlashcardFieldContent(text: promptStyle.text(for: exercise),
-                                  drawing: promptStyle == .kana ? nil : exercise.promptHandwriting, maxHeight: 130)
-                .font(.system(size: 42, weight: .medium, design: .rounded))
+            Group {
+                switch question {
+                case .kana(let kana), .kanaTiles(let kana, _):
+                    StudyTypography.label(kana.prompt, size: 42)
+                case .translation, nil:
+                    FlashcardFieldContent(text: promptStyle.text(for: exercise),
+                                          drawing: promptStyle == .kana ? nil : exercise.promptHandwriting, maxHeight: 130, japaneseSize: 42)
+                }
+            }
+                .font(.system(size: promptSize, weight: .medium, design: .rounded))
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("study-prompt")
             if revealed {
                 Divider()
-                if exercise.mode != .recognition || (promptStyle == .kana && exercise.card.japanese != promptStyle.text(for: exercise)) {
-                    FlashcardFieldContent(text: exercise.card.japanese, drawing: exercise.card.handwriting?.japanese, maxHeight: 100)
-                        .font(.title2)
+                switch question {
+                case .kana(let kana), .kanaTiles(let kana, _):
+                    StudyTypography.label(kana.answer, size: 22).font(.title2).accessibilityIdentifier("study-kana-answer")
+                    if case .kana = question, incorrectResponse, !response.isEmpty {
+                        Text("Ваш ответ: \(response)").font(.callout).foregroundStyle(.secondary)
+                    }
+                case .translation, nil:
+                    if exercise.mode != .recognition || (promptStyle == .kana && exercise.card.japanese != promptStyle.text(for: exercise)) {
+                        FlashcardFieldContent(text: exercise.card.japanese, drawing: exercise.card.handwriting?.japanese, maxHeight: 100, japaneseSize: 22)
+                            .font(.title2)
+                    }
+                    if promptStyle != .kana {
+                        StudyReadingHint(card: exercise.card, maxHeight: 60).id(exercise.id)
+                    }
+                    FlashcardFieldContent(text: exercise.card.translation, drawing: exercise.card.handwriting?.translation, maxHeight: 90)
+                        .font(.title3)
                 }
-                FlashcardFieldContent(text: exercise.card.reading, drawing: exercise.card.handwriting?.reading, maxHeight: 60)
-                    .font(.title3).foregroundStyle(.secondary)
-                FlashcardFieldContent(text: exercise.card.translation, drawing: exercise.card.handwriting?.translation, maxHeight: 90)
-                    .font(.title3)
                 if incorrectResponse {
                     Label("Ошибка · повторим ещё раз", systemImage: "arrow.counterclockwise")
                         .font(.callout).foregroundStyle(.orange)
                         .accessibilityIdentifier("study-answer-incorrect")
-                } else if selectedChoice != nil || !response.isEmpty {
+                } else if question != nil || !response.isEmpty {
                     Label("Ответ совпал", systemImage: "checkmark.circle.fill")
                         .font(.callout).foregroundStyle(Palette.accent)
                 }
             }
             if mode == .cards {
-                Text(revealed ? "← Не помню     ↑ Сложно     Помню →" : "Вспомните ответ, затем откройте карточку")
-                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                let hint: LocalizedStringKey = if !revealed { "Вспомните ответ, затем откройте карточку" }
+                    else if allowsUpwardSwipe { "← Не помню     ↑ Сложно     Помню →" }
+                    else { "← Не помню     Помню →" }
+                Text(hint).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
         }
         .multilineTextAlignment(.center)
     }
 
     @ViewBuilder private func responseInput(_ exercise: FlashcardExercise) -> some View {
-        if mode == .cards, exercise.mode != .recognition {
+        if case .kana = question {
+            TextField("Введите каной", text: $response)
+                .textFieldStyle(.roundedBorder).font(.title3)
+                .multilineTextAlignment(.center).focused($responseFocused)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.done).onSubmit { if canCheck { reveal() } }
+                .accessibilityIdentifier("study-kana-response")
+            if !response.isEmpty, !canCheck {
+                Text("Используйте хирагану или катакану.").font(.caption).foregroundStyle(.secondary)
+            }
+        } else if mode == .cards, exercise.mode != .recognition {
             if exercise.card.handwriting?.japanese != nil {
                 FlashcardHandwritingField(title: "Напишите по памяти", identifier: "study-ink-response", drawing: $responseDrawing, tools: handwritingTools)
             } else {
@@ -214,7 +284,7 @@ struct FlashcardStudyView: View {
                 Button {
                     guard !revealed, !submitting else { return }
                     selectedChoice = choice
-                    reveal()
+                    if mode == .quiz { reveal() }
                 } label: {
                     HStack {
                         Text(choice.text).multilineTextAlignment(.leading)
@@ -228,25 +298,70 @@ struct FlashcardStudyView: View {
                 }
                 .buttonStyle(.plain).foregroundStyle(choiceTint(choice, quiz: quiz))
                 .disabled(revealed || submitting)
+                .accessibilityAddTraits(choice == selectedChoice ? .isSelected : [])
                 .accessibilityIdentifier("quiz-choice-\(index)")
             }
         }
     }
 
     private func choiceTint(_ choice: FlashcardQuizChoice, quiz: FlashcardQuizQuestion) -> Color {
-        guard revealed else { return .primary }
+        guard revealed else { return choice == selectedChoice ? Palette.accent : .primary }
         if quiz.isCorrect(choice) { return Palette.accent }
         return choice == selectedChoice ? .red : .secondary
     }
 
+    private func tileChoices(_ tiles: [Character], limit: Int) -> some View {
+        let columns = [GridItem(.adaptive(minimum: 46), spacing: 8)]
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Ваш ответ")
+                    Spacer()
+                    Text("\(selectedTiles.count) из \(limit)").monospacedDigit()
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                    ForEach(selectedTiles, id: \.self) { index in
+                        Button {
+                            selectedTiles.removeAll { $0 == index }
+                        } label: {
+                            StudyTypography.label(String(tiles[index]), size: 22)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(revealed || submitting)
+                        .accessibilityHint("Убрать знак из ответа")
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14))
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(tiles.indices, id: \.self) { index in
+                    Button {
+                        selectedTiles.append(index)
+                    } label: {
+                        StudyTypography.label(String(tiles[index]), size: 22)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(revealed || submitting || selectedTiles.contains(index) || selectedTiles.count >= limit)
+                    .accessibilityIdentifier("study-kana-tile-\(index)")
+                }
+            }
+            .font(.title3)
+        }
+    }
+
     private func details(_ card: Flashcard) -> some View {
-        DisclosureGroup("Пример, заметки и произношение") {
+        DisclosureGroup("Пример, заметки и произношение", isExpanded: $showsDetails) {
             VStack(spacing: 14) {
                 if responseDrawing != nil {
                     Text("Ваш ответ").font(.caption).foregroundStyle(.secondary)
                     FlashcardFieldContent(text: "", drawing: responseDrawing, maxHeight: 70)
                 }
-                if !card.example.isEmpty { Text(card.example) }
+                if !card.example.isEmpty { StudyTypography.label(card.example) }
                 if !card.note.isEmpty { Label(card.note, systemImage: "lightbulb") }
                 if let excerpt = card.sourceExcerpt, !excerpt.isEmpty {
                     if let origin = card.sourceTextOrigin { Text(origin.label).font(.caption2) }
@@ -266,7 +381,7 @@ struct FlashcardStudyView: View {
 
     @ViewBuilder private func controls(_ exercise: FlashcardExercise) -> some View {
         if revealed {
-            if mode == .quiz {
+            if mode != .cards {
                 Button { submit(incorrectResponse ? .forgot : .remembered) } label: {
                     Label("Дальше", systemImage: "arrow.right")
                         .frame(maxWidth: .infinity, minHeight: 36)
@@ -286,8 +401,22 @@ struct FlashcardStudyView: View {
             Button(exercise.mode == .recognition ? "Показать ответ" : "Проверить") { reveal() }
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .accessibilityIdentifier("reveal-flashcard")
-        } else {
+        } else if mode == .quiz {
             Text("Выберите перевод").font(.callout).foregroundStyle(.secondary)
+        } else {
+            Button("Не знаю") {
+                response = ""
+                selectedChoice = nil
+                selectedTiles = []
+                reveal()
+            }
+            .accessibilityIdentifier("study-skip-answer")
+            Button { reveal() } label: {
+                Text("Проверить").frame(maxWidth: .infinity, minHeight: 36)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .disabled(!canCheck || submitting)
+            .accessibilityIdentifier("study-check-answer")
         }
     }
 
@@ -306,6 +435,7 @@ struct FlashcardStudyView: View {
     private var completion: some View {
         ScrollView {
             VStack(spacing: 24) {
+                reviewSaveNotice
                 StudyCelebrationView(title: "Повторение завершено", detail: "Карточек: \(session.initialCount) · ответов: \(session.attemptCount)")
                 Text(session.mistakes.isEmpty ? "Все карточки пройдены" : "Ещё требуют внимания: \(session.remainingMistakeCount). Они остаются к повторению.")
                     .foregroundStyle(.secondary)
@@ -334,15 +464,24 @@ struct FlashcardStudyView: View {
         }
     }
 
-    private var swipeGesture: some Gesture {
+    @ViewBuilder private var reviewSaveNotice: some View {
+        if !reviewSavedLocally {
+            Text("Не удалось сохранить ответ на устройстве. Можно продолжить занятие.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func swipeGesture(allowsUpwardSwipe: Bool) -> some Gesture {
         DragGesture(minimumDistance: 20, coordinateSpace: .global)
             .onChanged { value in
                 guard canSwipe else { return }
-                dragOffset = value.translation
+                let translation = value.translation
+                dragOffset = allowsUpwardSwipe || abs(translation.width) > abs(translation.height) ? translation : .zero
             }
             .onEnded { value in
                 guard canSwipe else { return }
-                if let rating = FlashcardSwipe.rating(x: value.translation.width, y: value.translation.height) {
+                if let rating = FlashcardSwipe.rating(x: value.translation.width, y: value.translation.height),
+                   rating != .hard || allowsUpwardSwipe {
                     submit(rating)
                 } else { withAnimation(.spring()) { dragOffset = .zero } }
             }
@@ -355,39 +494,61 @@ struct FlashcardStudyView: View {
     }
 
     private var practiceCandidates: [Flashcard] {
-        store.cards.filter { mode == .cards || FlashcardQuiz.canPractice($0, vocabulary: store.cards) }
+        store.practiceCards.filter { filter.includes($0) && mode.canPractice($0, vocabulary: store.cards) }
     }
 
     private func startRound(supplied: [FlashcardExercise]? = nil) {
+        practiceVault = store.practiceVault
+        practiceVocabulary = store.cards
         let now = Date()
         let candidates = practiceCandidates
         let due = candidates.filter { $0.dueAt <= now }
         var exercises: [FlashcardExercise]
         if let selectedExercises {
-            // Keep the chosen IDs and order, even after reviews make "new" cards familiar.
-            let current = Dictionary(store.cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            // Keep the chosen IDs even after reviews make "new" cards familiar.
+            let current = Dictionary(store.practiceCards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             exercises = selectedExercises.compactMap { selected in
                 guard let card = current[selected.id],
                       promptStyle != .kana || FlashcardStudyPrompt.kana(for: card) != nil,
-                      mode != .quiz || FlashcardQuiz.canPractice(card, vocabulary: store.cards) else { return nil }
+                      mode.canPractice(card, vocabulary: practiceVocabulary) else { return nil }
                 return promptStyle.exercise(for: card)
             }
         } else {
-            exercises = supplied.map { DailyLessonPlanner.resolve($0, cards: store.cards, materials: suppliedMaterials(), now: now) }
+            exercises = supplied.map { DailyLessonPlanner.resolve($0, cards: store.practiceCards, materials: suppliedMaterials(), now: now) }
                 ?? FlashcardPracticeQueue.exercises(for: due.isEmpty ? candidates : due, now: now,
                     limit: candidates.count, includeFuture: due.isEmpty)
         }
-        if mode == .quiz { exercises = exercises.map { FlashcardExercise(card: $0.card, mode: .recognition) } }
-        session = FlashcardPracticeSession(exercises: exercises)
+        if mode != .cards {
+            if supplied != nil {
+                exercises = exercises.filter { mode.canPractice($0.card, vocabulary: practiceVocabulary) }
+            }
+            exercises = exercises.map { FlashcardExercise(card: $0.card, mode: .recognition) }
+        }
+        if supplied == nil {
+            var generator = SystemRandomNumberGenerator()
+            session = FlashcardPracticeSession(shuffling: exercises, avoiding: previousOrder, using: &generator)
+            previousOrder = session.queue.map(\.id)
+        } else {
+            session = FlashcardPracticeSession(exercises: exercises)
+        }
+        if mode == .guided {
+            guidedPositions = Dictionary(uniqueKeysWithValues: session.queue.enumerated().map { ($0.element.id, $0.offset) })
+        }
         prepareExercise()
     }
 
     private func prepareExercise() {
         revealed = false
+        showsDetails = false
         response = ""
         responseDrawing = nil
         selectedChoice = nil
-        quiz = mode == .quiz ? exercise.flatMap { FlashcardQuiz.question(for: $0.card, vocabulary: store.cards) } : nil
+        selectedTiles = []
+        question = exercise.flatMap {
+            // Retrying a mistake keeps its exercise type from the main round.
+            let index = guidedPositions[$0.id] ?? session.index
+            return FlashcardPracticeQuestion.make(for: $0.card, mode: mode, index: index, vocabulary: practiceVocabulary)
+        }
         responseFocused = false
         // Input gets focus when tapped; showing a new card never opens a keyboard over it.
         dragOffset = .zero
@@ -398,7 +559,7 @@ struct FlashcardStudyView: View {
         responseFocused = false
         handwritingTools.hide()
         revealed = true
-        if !incorrectResponse && (selectedChoice != nil || !response.isEmpty) {
+        if !incorrectResponse && (question != nil || !response.isEmpty) {
             StudyFeedback.shared.play(.correct)
         }
     }
@@ -407,25 +568,19 @@ struct FlashcardStudyView: View {
         guard revealed, !submitting, let exercise else { return }
         submitting = true
         let rating: FlashcardRating = incorrectResponse ? .forgot : requestedRating
-        Task { @MainActor in
-            guard await store.review(id: exercise.id, rating: rating),
-                  let updated = store.cards.first(where: { $0.id == exercise.id }) else {
-                saveError = store.error ?? "Карточка больше недоступна. Закройте практику и откройте её снова."
-                submitting = false
-                withAnimation(.spring()) { dragOffset = .zero }
-                return
-            }
-            if reduceMotion || mode == .quiz {
-                advance(updated, rating: rating)
-            } else {
-                withAnimation(.easeIn(duration: 0.18), completionCriteria: .logicallyComplete) {
-                    switch requestedRating {
-                    case .forgot: dragOffset = CGSize(width: -800, height: 0)
-                    case .hard: dragOffset = CGSize(width: 0, height: -1000)
-                    case .remembered: dragOffset = CGSize(width: 800, height: 0)
-                    }
-                } completion: { advance(updated, rating: rating) }
-            }
+        let review = PracticeReview(cardID: exercise.id, rating: rating, date: Date())
+        reviewSavedLocally = store.recordPracticeReview(review, in: practiceVault)
+        let updated = FlashcardScheduler.review(exercise.card, rating: rating, now: review.date)
+        if reduceMotion || mode != .cards {
+            advance(updated, rating: rating)
+        } else {
+            withAnimation(.easeIn(duration: 0.18), completionCriteria: .logicallyComplete) {
+                switch requestedRating {
+                case .forgot: dragOffset = CGSize(width: -800, height: 0)
+                case .hard: dragOffset = CGSize(width: 0, height: -1000)
+                case .remembered: dragOffset = CGSize(width: 800, height: 0)
+                }
+            } completion: { advance(updated, rating: rating) }
         }
     }
 
@@ -449,8 +604,13 @@ struct FlashcardStudyView: View {
         switch rating { case .forgot: .red; case .hard: .orange; case .remembered: Palette.accent }
     }
 
-    private func exerciseTitle(_ exerciseMode: FlashcardExerciseMode) -> String {
-        if mode == .quiz { return "Выберите перевод" }
+    private func exerciseTitle(_ exerciseMode: FlashcardExerciseMode) -> LocalizedStringKey {
+        switch question {
+        case .translation: return "Выберите перевод"
+        case .kana: return "Напишите слово каной"
+        case .kanaTiles: return "Соберите слово из знаков"
+        case nil: break
+        }
         switch exerciseMode {
         case .recognition: return "Вспомните значение"
         case .production: return "Напишите по-японски"
@@ -458,14 +618,21 @@ struct FlashcardStudyView: View {
         }
     }
 
-    private func exerciseIcon(_ mode: FlashcardExerciseMode) -> String {
-        switch mode { case .recognition: "eye"; case .production: "keyboard"; case .cloze: "text.badge.checkmark" }
+    private func questionIcon(for exerciseMode: FlashcardExerciseMode) -> String {
+        switch question {
+        case .translation: return "list.bullet"
+        case .kana: return "keyboard"
+        case .kanaTiles: return "square.grid.2x2"
+        case nil: break
+        }
+        switch exerciseMode { case .recognition: return "eye"; case .production: return "keyboard"; case .cloze: return "text.badge.checkmark" }
     }
 }
 
 private struct FlashcardStudySetupView: View {
     let store: FlashcardStore
     let mode: FlashcardPracticeMode
+    let filter: PracticeFilter
     let onStart: ([FlashcardExercise], Bool, FlashcardStudyPrompt) -> Void
     @State private var scope: FlashcardStudyScope = .new
     @State private var useRange = false
@@ -476,7 +643,7 @@ private struct FlashcardStudySetupView: View {
     @State private var initialized = false
 
     private var eligible: [Flashcard] {
-        store.cards.filter { mode == .cards || FlashcardQuiz.canPractice($0, vocabulary: store.cards) }
+        store.practiceCards.filter { filter.includes($0) && mode.canPractice($0, vocabulary: store.cards) }
     }
     private var selection: FlashcardStudySelection {
         FlashcardStudySelection(scope: scope, first: useRange ? Int(first) ?? 0 : 1,
@@ -486,12 +653,15 @@ private struct FlashcardStudySetupView: View {
     private var selected: [Flashcard] { selection.cards(in: eligible) }
     private var missingKana: Int { selected.filter { FlashcardStudyPrompt.kana(for: $0) == nil }.count }
     private var canStart: Bool {
-        !store.isBlocked && !selected.isEmpty && (mode == .quiz || prompt != .kana || missingKana == 0)
+        !selected.isEmpty && (mode != .cards || prompt != .kana || missingKana == 0)
     }
 
     var body: some View {
         Form {
             Section {
+                if let path = filter.sourcePath { Label(path, systemImage: "book.closed").font(.subheadline) }
+                if filter.mistakesOnly { Label("Ошибки", systemImage: "arrow.counterclockwise") }
+                if !filter.search.isEmpty { Label(filter.search, systemImage: "magnifyingglass") }
                 Picker("Какие слова", selection: $scope) {
                     ForEach(FlashcardStudyScope.allCases) { Text($0.title).tag($0) }
                 }
@@ -532,7 +702,7 @@ private struct FlashcardStudySetupView: View {
                     .accessibilityIdentifier("study-prompt-style")
                     Text(prompt == .mixed
                          ? "Чередование слова, перевода и пропуска в примере."
-                         : "Вспомните значение. Чтение, перевод и примеры появятся только после «Показать ответ».")
+                         : "Вспомните значение. Перевод и примеры появятся после «Показать ответ».")
                         .font(.caption).foregroundStyle(.secondary)
                     if prompt == .kana, missingKana > 0 {
                         Text("Без записи каной: \(missingKana). Добавьте чтение каной в карточки или выберите «Слово».")
@@ -558,7 +728,7 @@ private struct FlashcardStudySetupView: View {
                     .accessibilityIdentifier("study-selected-count")
                 Button(mode == .cards && browseFirst ? "Начать с карточек" : "Начать проверку") {
                     guard canStart else { return }
-                    let style: FlashcardStudyPrompt = mode == .quiz ? .word : prompt
+                    let style: FlashcardStudyPrompt = mode == .cards ? prompt : .word
                     onStart(selected.map { style.exercise(for: $0) }, mode == .cards && browseFirst, style)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
@@ -569,8 +739,8 @@ private struct FlashcardStudySetupView: View {
         .onAppear {
             guard !initialized else { return }
             initialized = true
-            if !eligible.contains(where: { $0.reviewCount == 0 }) { scope = .all }
-            if missingKana > 0 { prompt = .word }
+            if filter != PracticeFilter() || !eligible.contains(where: { $0.reviewCount == 0 }) { scope = .all }
+            if !StudyCompanion.shared.showsReading || missingKana > 0 { prompt = .word }
         }
         .onChange(of: scope) { _, _ in first = "1"; last = String(candidates.count) }
         .onChange(of: useRange) { _, enabled in
@@ -610,14 +780,13 @@ private struct FlashcardBrowseView: View {
             ScrollView {
                 if let card = session.current?.card {
                     VStack(spacing: 20) {
-                        FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 150)
+                        FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 150, japaneseSize: 34)
                             .font(.largeTitle).accessibilityIdentifier("study-browse-word")
-                        FlashcardFieldContent(text: card.reading, drawing: card.handwriting?.reading, maxHeight: 90)
-                            .font(.title3).foregroundStyle(.secondary)
+                        StudyReadingHint(card: card).id(card.id)
                         Divider()
                         FlashcardFieldContent(text: card.translation, drawing: card.handwriting?.translation, maxHeight: 150)
                             .font(.title2).accessibilityIdentifier("study-browse-translation")
-                        if !card.example.isEmpty { Text(card.example) }
+                        if !card.example.isEmpty { StudyTypography.label(card.example) }
                         if !card.note.isEmpty { Text(card.note).foregroundStyle(.secondary) }
                     }
                     .multilineTextAlignment(.center).padding(24).frame(maxWidth: .infinity, minHeight: 300)

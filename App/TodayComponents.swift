@@ -73,7 +73,7 @@ struct TodayNotebookIllustration: View {
                 .overlay(RoundedRectangle(cornerRadius: size * 0.09).strokeBorder(Palette.accent.opacity(0.22)))
                 .overlay {
                     VStack(spacing: size * 0.06) {
-                        Text("あ").font(.system(size: size * 0.36, weight: .regular, design: .serif)).foregroundStyle(Palette.accent)
+                        StudyTypography.label("あ", size: size * 0.36).foregroundStyle(Palette.accent)
                         Capsule().fill(Palette.accent.opacity(0.20)).frame(width: size * 0.30, height: 2)
                         Capsule().fill(Palette.accent.opacity(0.10)).frame(width: size * 0.21, height: 2)
                     }

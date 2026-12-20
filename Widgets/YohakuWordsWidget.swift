@@ -22,7 +22,7 @@ struct WordsProvider: TimelineProvider {
     }
 
     static var sample: WordEntry {
-        WordEntry(date: Date(), card: StudyWidgetCard(id: UUID(), japanese: "余白", reading: "よはく", translation: "свободное пространство"))
+        WordEntry(date: Date(), card: StudyWidgetCard(id: UUID(), japanese: "余白", reading: "", translation: "свободное пространство"))
     }
 }
 
@@ -41,13 +41,13 @@ struct WordWidgetView: View {
             }
             if let card = entry.card {
                 Spacer(minLength: 0)
-                field(card.japanese, image: card.japaneseImage, height: family == .systemSmall ? 45 : 55)
+                field(card.japanese, image: card.japaneseImage, height: family == .systemSmall ? 45 : 55, size: family == .systemSmall ? 30 : 36)
                     .font(.system(size: family == .systemSmall ? 30 : 36, weight: .medium, design: .serif))
                 if !card.reading.isEmpty || card.readingImage != nil {
-                    field(card.reading, image: card.readingImage, height: 24)
+                    field(card.reading, image: card.readingImage, height: 24, size: 13)
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                field(card.translation, image: card.translationImage, height: 35)
+                field(card.translation, image: card.translationImage, height: 35, size: 16)
                     .font(.subheadline)
                 Spacer(minLength: 0)
             } else {
@@ -65,14 +65,14 @@ struct WordWidgetView: View {
         .widgetURL(StudyWidgetStorage.studyURL)
     }
 
-    @ViewBuilder private func field(_ text: String, image data: Data?, height: CGFloat) -> some View {
+    @ViewBuilder private func field(_ text: String, image data: Data?, height: CGFloat, size: CGFloat) -> some View {
         if let data, let image = UIImage(data: data) {
             Image(uiImage: image).resizable().scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: height, alignment: .leading)
                 .padding(3).background(.white, in: RoundedRectangle(cornerRadius: 5))
                 .accessibilityLabel(text.isEmpty ? "Рукописная карточка" : text)
         } else {
-            Text(text)
+            StudyTypography.label(text, size: size)
         }
     }
 }
@@ -83,7 +83,7 @@ struct WordWidgetView: View {
             WordWidgetView(entry: entry)
         }
         .configurationDisplayName("Слово на час")
-        .description("Слово, чтение и перевод из ваших карточек. Новое слово каждый час.")
+        .description("Слово и перевод из ваших карточек. Новое слово каждый час.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

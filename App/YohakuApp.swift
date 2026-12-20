@@ -18,8 +18,16 @@ import SwiftUI
                 .task(id: phase) {
                     if phase == .active { await workspace.monitorCloudSync() }
                 }
+                .onChange(of: StudyCompanion.shared.showsReading) { _, _ in
+                    guard workspace.flashcards.isLoaded else { return }
+                    StudyCompanion.shared.updateWidget(workspace.flashcards.cards)
+                    workspace.appleTVWordExport.updateCards(workspace.flashcards.cards)
+                }
                 .onChange(of: phase) { _, new in
-                    if new == .active { Task { await workspace.refresh(); await StudyCompanion.shared.reconcile() } }
+                    if new == .active {
+                        workspace.appleTVWordExport.resume()
+                        Task { await workspace.refresh(); await StudyCompanion.shared.reconcile() }
+                    }
                     else {
                         workspace.agent.cancel()
                         Task { await workspace.saveAll(); await workspace.agent.releaseMemory() }

@@ -70,7 +70,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Запись вашего произношения для сравнения с японским образцом.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Добавление изображений в ваши заметки.</string>
+	<string>Добавление изображений в заметки и карточек со словами в альбом для Apple TV.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Локальная проверка произнесённого японского текста.</string>
 	<key>NSUbiquitousContainers</key>

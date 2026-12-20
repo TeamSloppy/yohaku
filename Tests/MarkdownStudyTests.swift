@@ -25,6 +25,22 @@ struct MarkdownStudyTests {
         let redacted = try StudySourceSnapshot(vaultID: "v", epoch: UUID(), path: "n.md", content: content, configuration: config)
         #expect(redacted.providerSummary == "https://example.test/v1 · ")
     }
+    @Test func appleIsTheDefaultAndBoundsMultibyteSourceText() throws {
+        let configuration = ModelConfiguration()
+        #expect(configuration.provider == .apple)
+        #expect(configuration.runsOnDevice)
+        #expect(!configuration.acceptsImages)
+        #expect(!configuration.supportsTools)
+        let saved = try JSONDecoder().decode(ModelConfiguration.self, from: Data(#"{"provider":"local"}"#.utf8))
+        #expect(saved.provider == .local)
+
+        var content = DocumentContent(kind: .markdown)
+        content.markdown = String(repeating: "漢字🐈", count: 600)
+        let source = try StudySourceSnapshot(vaultID: "v", epoch: UUID(), path: "note.md", content: content, configuration: configuration)
+        #expect(source.truncated)
+        #expect(source.excerpt.utf8.count <= 1300)
+        #expect(content.markdown.hasPrefix(source.excerpt))
+    }
     @Test(arguments: 0..<7) func sourceValidatorRejectsInvalidCandidates(variant: Int) throws {
         var invalid = card
         switch variant {

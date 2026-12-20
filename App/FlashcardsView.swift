@@ -17,6 +17,7 @@ struct FlashcardsView: View {
     @State private var editor: FlashcardDraft?
     @State private var showStudy = false
     @State private var practiceMode: FlashcardPracticeMode = .cards
+    @State private var previousStudyOrder: [UUID] = []
     @State private var showMaterials = false
     @State private var showGenerator = false
     @State private var showReminderSettings = false
@@ -79,7 +80,7 @@ struct FlashcardsView: View {
         }
         .background(Palette.background)
         .alert("Не удалось сохранить карточки", isPresented: Binding(
-            get: { store.error != nil }, set: { if !$0 { store.error = nil } }
+            get: { !showStudy && store.error != nil }, set: { if !$0 && !showStudy { store.error = nil } }
         )) {
             if store.isBlocked {
                 Button("Загрузить сохранённую версию") { Task { await store.recoverSavedVersion() } }
@@ -110,7 +111,7 @@ struct FlashcardsView: View {
             FlashcardGeneratorSheet(workspace: workspace)
         }
         .fullScreenCover(isPresented: $showStudy) {
-            FlashcardStudyView(store: store, mode: practiceMode)
+            FlashcardStudyView(store: store, mode: practiceMode, previousOrder: $previousStudyOrder, filter: practiceFilter)
         }
         .fullScreenCover(item: $tracingAlphabet) { alphabet in
             KanaTracingView(alphabet: alphabet, onCompleted: workspace.learningProfile.recordKana)
@@ -135,7 +136,7 @@ struct FlashcardsView: View {
             ForEach(KanaAlphabet.allCases) { alphabet in
                 Button { tracingAlphabet = alphabet } label: {
                     HStack(spacing: 10) {
-                        Text(alphabet.example).font(.title2).foregroundStyle(Palette.accent)
+                        StudyTypography.label(alphabet.example, size: 22).font(.title2).foregroundStyle(Palette.accent)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(alphabet.title).font(.subheadline.weight(.semibold))
                             Text("Пропись · 46 знаков").font(.caption).foregroundStyle(.secondary)
@@ -229,15 +230,19 @@ struct FlashcardsView: View {
         .padding(20)
     }
 
+    private var practiceFilter: PracticeFilter {
+        PracticeFilter(search: searchText, mistakesOnly: section == .mistakes)
+    }
+
     private var practiceCards: [Flashcard] {
-        let eligible = store.cards.filter { practiceMode == .cards || FlashcardQuiz.canPractice($0, vocabulary: store.cards) }
+        let eligible = store.practiceCards.filter { practiceFilter.includes($0) && practiceMode.canPractice($0, vocabulary: store.cards) }
         let due = eligible.filter { $0.dueAt <= Date() }
         return due.isEmpty ? eligible : due
     }
 
     private var reviewStatus: String {
-        if practiceMode == .quiz, practiceCards.isEmpty, !store.cards.isEmpty {
-            return "Нет подходящих карточек для quiz"
+        if practiceCards.isEmpty, !store.cards.isEmpty {
+            return String(localized: "Нет подходящих карточек")
         }
         let dueCount = practiceCards.filter { $0.dueAt <= Date() }.count
         return dueCount == 0 ? "На сегодня всё повторено" : "К повторению: \(dueCount)"
@@ -250,9 +255,7 @@ struct FlashcardsView: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("study-practice-mode")
-            Text(practiceMode == .cards
-                 ? "Выберите слова и диапазон, полистайте карточки и проверьте себя без подсказок."
-                 : "Выберите перевод. Для quiz нужны слова с текстом и хотя бы два разных перевода.")
+            Text(practiceMode.instructions)
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 16).padding(.bottom, 10)
@@ -288,7 +291,7 @@ struct FlashcardsView: View {
                                 .foregroundStyle(Palette.accent)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(practiceCards.isEmpty ? reviewStatus : store.dueCards.isEmpty ? "Продолжить практику" : "Начать практику").font(.headline)
-                                Text(practiceCards.isEmpty ? "Добавьте слова с текстом и разными переводами или выберите режим карточек" : "Новые или все слова · свой диапазон · без лимита в 20 слов")
+                                Text(practiceCards.isEmpty ? practiceUnavailableHint : "Новые или все слова · свой диапазон · без лимита в 20 слов")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -317,16 +320,25 @@ struct FlashcardsView: View {
         }
     }
 
+    private var practiceUnavailableHint: LocalizedStringKey {
+        switch practiceMode {
+        case .cards, .quiz: "Добавьте слова с текстом и разными переводами или выберите режим карточек"
+        case .kana: "Добавьте к карточкам чтение хираганой или катаканой."
+        case .guided: "Добавьте чтение каной или карточки с разными переводами."
+        }
+    }
+
     @ViewBuilder private func cardRows(_ cards: [Flashcard], title: String) -> some View {
         Section(title) {
             ForEach(cards) { card in
+                let visible = card.forDisplay(showsReading: StudyCompanion.shared.showsReading)
                 Button { editor = FlashcardDraft(card: card) } label: {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 6) {
-                            FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 64)
+                            FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 64, japaneseSize: 20)
                                 .font(.title3.weight(.medium))
-                            if !card.reading.isEmpty || card.handwriting?.reading != nil {
-                                FlashcardFieldContent(text: card.reading, drawing: card.handwriting?.reading, maxHeight: 40)
+                            if !visible.reading.isEmpty || visible.handwriting?.reading != nil {
+                                FlashcardFieldContent(text: visible.reading, drawing: visible.handwriting?.reading, maxHeight: 40, japaneseSize: 13)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             if card.pronunciationAudio != nil {
@@ -340,7 +352,7 @@ struct FlashcardsView: View {
                         }
                         .frame(minWidth: 130, alignment: .leading)
                         VStack(alignment: .leading, spacing: 5) {
-                            FlashcardFieldContent(text: card.translation, drawing: card.handwriting?.translation, maxHeight: 64)
+                            FlashcardFieldContent(text: visible.translation, drawing: visible.handwriting?.translation, maxHeight: 64)
                                 .foregroundStyle(.primary)
                             Text(dueText(card)).font(.caption).foregroundStyle(card.dueAt <= Date() ? Palette.accent : .secondary)
                             if card.failedReviews > 0 {
@@ -384,8 +396,7 @@ struct FlashcardsView: View {
     private func openSource(_ card: Flashcard) {
         guard let path = card.sourcePath else { return }
         Task {
-            await workspace.open(path, pageID: card.sourcePageID)
-            dismiss()
+            await workspace.openStudyDocument(.init(path: path, pageID: card.sourcePageID, region: card.sourceRegion))
         }
     }
 }
@@ -549,7 +560,7 @@ struct FlashcardEditorSheet: View {
                         Label(sourcePath, systemImage: "doc.text").font(.subheadline)
                         if let excerpt = editor.sourceExcerpt, !excerpt.isEmpty {
                             if let origin = editor.sourceTextOrigin { Text(origin.label).font(.caption) }
-                            Text(excerpt).font(.caption).foregroundStyle(.secondary).lineLimit(4)
+                            StudyTypography.label(excerpt, size: 13).font(.caption).foregroundStyle(.secondary).lineLimit(4)
                             if let region = editor.sourceRegion { Text(studyRegionDescription(region)).font(.caption2) }
                         }
                     }
@@ -659,6 +670,7 @@ struct FlashcardGeneratorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var inspectingSourceImage = false
     @State private var transcription = ""
+    @FocusState private var editingTranscription: Bool
     @State private var uncertain = false
     @State private var confirmedSource: StudySourceSnapshot?
     private var generationSource: StudySourceSnapshot? { confirmedSource ?? source }
@@ -668,6 +680,7 @@ struct FlashcardGeneratorSheet: View {
         })
     }
     @State private var topic = ""
+    @State private var generation: Task<Void, Never>?
     @State private var count = 10
     @State private var saving = false
     @State private var previewRows: [StudyPreviewRow] = []
@@ -698,6 +711,14 @@ struct FlashcardGeneratorSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.immediately)
+            .safeAreaInset(edge: .bottom) {
+                if editingTranscription, let source {
+                    confirmTranscription(source)
+                        .buttonStyle(.borderedProminent)
+                        .padding(8).frame(maxWidth: .infinity).background(.bar)
+                }
+            }
             .navigationTitle(source == nil ? "Карточки по теме" : "Карточки из записи")
             .sheet(isPresented: $inspectingSourceImage) {
                 NavigationStack {
@@ -720,9 +741,14 @@ struct FlashcardGeneratorSheet: View {
                 }
                 selected = Set(previewRows.map(\.id))
             }
-            .onDisappear { if source != nil { workspace.cancelMarkdownStudy() } }
+            .onDisappear {
+                generation?.cancel()
+                if source != nil { workspace.cancelMarkdownStudy() }
+            }
+            .interactiveDismissDisabled(saving)
+            .onChange(of: workspace.dailyLessonContext) { _, _ in dismiss() }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { if source != nil { workspace.cancelMarkdownStudy() } else { workspace.agent.cancel() }; dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() }.disabled(saving) }
                 if !previewRows.isEmpty {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Добавить (\(selected.count))") {
@@ -732,6 +758,7 @@ struct FlashcardGeneratorSheet: View {
                                 Task { if await workspace.acceptStudyMaterials(ids) { dismiss() }; saving = false }
                                 return
                             }
+                            saving = true
                             let acceptedCards = previewRows.filter { selected.contains($0.id) }.map { item in
                                 let card = item.card
                                 return Flashcard(japanese: card.japanese, reading: card.reading, translation: card.translation, example: card.example, note: card.note)
@@ -739,6 +766,7 @@ struct FlashcardGeneratorSheet: View {
                             Task {
                                 if await workspace.flashcards.add(acceptedCards) { dismiss() }
                                 else { error = workspace.flashcards.error }
+                                saving = false
                             }
                         }
                         .disabled(selected.isEmpty || saving || (source != nil && workspace.markdownStudyRunning))
@@ -749,10 +777,22 @@ struct FlashcardGeneratorSheet: View {
         }
     }
 
+    private func confirmTranscription(_ source: StudySourceSnapshot) -> some View {
+        Button("Подтвердить расшифровку") {
+            editingTranscription = false
+            do {
+                confirmedSource = try source.confirmingTranscription(transcription)
+                workspace.markdownStudyError = nil
+            } catch { workspace.markdownStudyError = error.localizedDescription }
+        }
+        .disabled(workspace.markdownStudyRunning || saving)
+        .accessibilityIdentifier("confirm-canvas-transcription")
+    }
+
     private func sourceConfirmation(_ source: StudySourceSnapshot) -> some View {
         Section {
             Text(source.providerSummary).font(.caption).accessibilityIdentifier("markdown-study-provider")
-            Text("По нажатию выбранный фрагмент будет передан этой модели. Проверьте цитаты и перевод перед добавлением.").font(.caption)
+            Text("При создании карточек модель получит текст фрагмента. Проверьте цитаты и перевод перед добавлением.").font(.caption)
             if let data = source.image, let image = UIImage(data: data) {
                 Button { inspectingSourceImage = true } label: {
                     Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 240)
@@ -760,18 +800,28 @@ struct FlashcardGeneratorSheet: View {
                 if !source.originalText.isEmpty { Text("Оригинальные текстовые объекты: " + source.originalText).font(.caption) }
                 if source.originalTextTruncated { Text("Показан и передаётся первый фрагмент текстовых объектов.").font(.caption2) }
                 if let region = source.region { Text(studyRegionDescription(region)).font(.caption2) }
-                Button("Распознать изображение") { confirmedSource = nil; workspace.recognizeCanvasStudy(source) }
-                    .disabled(workspace.markdownStudyRunning || workspace.agent.running || saving).accessibilityIdentifier("recognize-canvas-study")
+                Button("Распознать японский на устройстве") {
+                    confirmedSource = nil
+                    workspace.recognizeCanvasStudy(source, onDevice: true)
+                }
+                .disabled(workspace.markdownStudyRunning || workspace.agent.running || saving)
+                .accessibilityIdentifier("recognize-local-study")
+                if (try? AgentSession.validateVision(source.configuration)) != nil {
+                    Button("Передать изображение модели для распознавания") {
+                        confirmedSource = nil
+                        workspace.recognizeCanvasStudy(source)
+                    }
+                    .disabled(workspace.markdownStudyRunning || workspace.agent.running || saving)
+                    .accessibilityIdentifier("recognize-canvas-study")
+                }
                 if uncertain { Text("Модель отметила возможные неразборчивые места. Сверьте текст с изображением и исправьте его.").foregroundStyle(.orange).font(.caption) }
-                Text("Расшифровка модели — проверьте и исправьте").font(.caption)
+                Text("Проверьте распознанный текст или введите свой").font(.caption)
                 TextEditor(text: transcriptionBinding).frame(minHeight: 100).accessibilityIdentifier("canvas-study-transcription")
                     .disabled(workspace.markdownStudyRunning || saving)
-                Button("Подтвердить расшифровку") {
-                    do { confirmedSource = try source.confirmingTranscription(transcription); workspace.markdownStudyError = nil }
-                    catch { workspace.markdownStudyError = error.localizedDescription }
-                }.disabled(workspace.markdownStudyRunning || saving).accessibilityIdentifier("confirm-canvas-transcription")
+                    .focused($editingTranscription)
+                if !editingTranscription { confirmTranscription(source) }
                 if confirmedSource != nil { Text("Подтверждённая расшифровка").font(.caption) }
-            } else { Text(source.excerpt).accessibilityIdentifier("markdown-study-excerpt") }
+            } else { StudyTypography.label(source.excerpt).accessibilityIdentifier("markdown-study-excerpt") }
             if source.truncated { Text("Показан первый фрагмент: \(source.excerpt.count) символов. Остальная запись не отправляется.").font(.caption) }
             Button("Создать из этого фрагмента") { if let source = generationSource { workspace.generateMarkdownStudy(source) } }
                 .disabled(workspace.markdownStudyRunning || workspace.agent.running || saving || (source.image != nil && confirmedSource == nil))
@@ -780,13 +830,21 @@ struct FlashcardGeneratorSheet: View {
         } header: { Text("Источник · " + source.path) }
     }
     private var topicControls: some View {
-        Section("Тема") {
+        let range = 3...min(20, workspace.agent.configuration.topicCardLimit)
+        let count = Binding(get: { min(self.count, range.upperBound) }, set: { self.count = $0 })
+        return Section("Тема") {
+            Text(workspace.agent.configuration.runsOnDevice ? "Тема обрабатывается на устройстве." : "Тема будет отправлена выбранной модели на сервере.")
+                .font(.caption).foregroundStyle(.secondary)
             TextField("Например: еда в ресторане", text: $topic, axis: .vertical)
                 .lineLimit(2...4)
                 .accessibilityIdentifier("flashcard-topic")
-            Stepper("Количество: \(count)", value: $count, in: 3...20)
+                .onChange(of: topic) { _, _ in previewRows = []; selected = []; error = nil }
+            Stepper("Количество: \(count.wrappedValue)", value: count, in: range)
+            if workspace.agent.configuration.provider == .apple, !workspace.agent.appleModelRespondsInRussian {
+                Text("Тема на японском или английском. Перевод карточек будет на английском.").font(.caption).foregroundStyle(.secondary)
+            }
             Button {
-                Task { await generate() }
+                generation = Task { await generate() }
             } label: {
                 if workspace.agent.running { ProgressView().frame(maxWidth: .infinity) }
                 else { Label("Создать карточки", systemImage: "sparkles").frame(maxWidth: .infinity) }
@@ -794,7 +852,7 @@ struct FlashcardGeneratorSheet: View {
             .buttonStyle(.borderedProminent)
             .disabled(topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspace.agent.running)
             .accessibilityIdentifier("request-flashcards")
-        }
+        }.disabled(saving || workspace.agent.running)
     }
 
     private func previewCard(_ item: StudyPreviewRow, index: Int) -> some View {
@@ -803,14 +861,14 @@ struct FlashcardGeneratorSheet: View {
             Image(systemName: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(selected.contains(item.id) ? Palette.accent : Color.secondary)
             VStack(alignment: .leading, spacing: 4) {
-                Text(card.japanese).font(.headline)
-                if !card.reading.isEmpty { Text(card.reading).font(.caption).foregroundStyle(.secondary) }
+                StudyTypography.label(card.japanese).font(.headline)
+                if !card.reading.isEmpty { StudyTypography.label(card.reading, size: 13).font(.caption).foregroundStyle(.secondary) }
                 Text(card.translation).foregroundStyle(.primary)
                 if let quote = item.quote {
                     Text((item.origin == nil ? "Цитата источника: " : "Подтверждённая расшифровка: ") + quote).font(.caption).accessibilityIdentifier("source-quote-\(index)")
                     Text("Придуманный пример").font(.caption2)
                 }
-                if !card.example.isEmpty { Text(card.example).font(.caption).foregroundStyle(.secondary) }
+                if !card.example.isEmpty { StudyTypography.label(card.example, size: 13).font(.caption).foregroundStyle(.secondary) }
             }
             Spacer()
         }.contentShape(Rectangle())
@@ -818,8 +876,11 @@ struct FlashcardGeneratorSheet: View {
 
     private func generate() async {
         error = nil
+        previewRows = []
+        selected = []
         do {
             let cards = try await workspace.agent.generateFlashcards(topic: topic, count: count)
+            try Task.checkCancellation()
             previewRows = cards.map { StudyPreviewRow(card: $0) }
             selected = Set(previewRows.map(\.id))
         } catch is CancellationError {
@@ -856,7 +917,7 @@ struct StudyMaterialLibrarySheet: View {
                 ForEach(store.records) { record in
                     Button { selected = record } label: {
                         VStack(alignment: .leading) {
-                            Text(record.fields.japanese).font(.headline)
+                            StudyTypography.label(record.fields.japanese).font(.headline)
                             Text(record.fields.translation)
                             Text(status(record)).font(.caption).foregroundStyle(.secondary)
                         }
@@ -870,14 +931,15 @@ struct StudyMaterialLibrarySheet: View {
                 NavigationStack {
                     Form {
                         Section {
-                            Text(record.fields.japanese).font(.title2); Text(record.fields.reading); Text(record.fields.translation)
-                            Text("Придуманный пример").font(.caption); Text(record.fields.example); Text(record.fields.note)
+                            StudyTypography.label(record.fields.japanese).font(.title2); StudyTypography.label(record.fields.reading); Text(record.fields.translation)
+                            Text("Придуманный пример").font(.caption); StudyTypography.label(record.fields.example); Text(record.fields.note)
                         }
                         Section("Источник") {
-                            Text(record.source.origin?.label ?? "Цитата источника"); Text(record.source.quote)
-                            Text(record.source.path).font(.caption)
+                            Text(record.source.origin?.label ?? "Цитата источника"); StudyTypography.label(record.source.quote)
+                            StudyTypography.label(record.source.path, size: 13).font(.caption)
                             if let region = record.source.region { Text(studyRegionDescription(region)).font(.caption) }
-                            Button("Открыть источник") { Task { await workspace.open(record.source.path, pageID: record.source.pageID); selected = nil; dismiss() } }
+                            Button("Открыть источник") { Task { selected = nil; dismiss()
+                                await workspace.openStudyDocument(.init(path: record.source.path, pageID: record.source.pageID, region: record.source.region)) } }
                         }
                         let current = store.records.first { $0.id == record.id } ?? record
                         Text(status(current)).accessibilityIdentifier("study-material-status")

@@ -8,6 +8,124 @@ struct FlashcardPersistenceTests {
     private func file(_ root: URL) -> URL { root.appendingPathComponent(".workspace/flashcards.json") }
     private func card(_ word: String = "猫") -> Flashcard { Flashcard(japanese: word, translation: word) }
 
+    @Test @MainActor func practiceReviewRebasesOnExternalEditsAndArchivesTheOldConflict() async throws {
+        let vault = root()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let store = FlashcardStore(practiceJournalDirectory: vault.appendingPathComponent("journal"))
+        await store.open(vaultRoot: vault)
+        let original = card()
+        #expect(await store.add(original))
+        var edited = original
+        edited.note = "Edited on another device"
+        let added = card("鳥")
+        let current = file(vault)
+        try JSONEncoder().encode([edited, added]).write(to: current, options: .atomic)
+        #expect(!(await store.add(card("犬"))))
+        #expect(store.isBlocked)
+
+        await store.open(vaultRoot: vault)
+        #expect(store.isBlocked)
+        #expect(store.error == nil)
+        #expect(store.recordPracticeReview(.init(cardID: original.id, rating: .remembered, date: Date()), in: store.practiceVault))
+        #expect(await store.syncPracticeReviews())
+
+        let saved = try await StudyFileWriter().load(current)
+        #expect(!saved.hasConflict)
+        #expect(store.error == nil)
+        #expect(!store.isBlocked)
+        #expect(saved.cards.map(\.id) == [original.id, added.id])
+        #expect(saved.cards.first?.note == edited.note)
+        #expect(saved.cards.first?.successfulReviews == 1)
+        let copies = try FileManager.default.contentsOfDirectory(at: current.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+        let archived = try #require(copies.first { $0.lastPathComponent.hasPrefix("flashcards-recovered-") })
+        #expect(try JSONDecoder().decode([Flashcard].self, from: Data(contentsOf: archived)).contains { $0.japanese == "犬" })
+    }
+
+    @Test @MainActor func practiceReviewsSurviveReopeningWhileTheCloudFileIsUnavailable() async throws {
+        let vault = root()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let directory = vault.appendingPathComponent("journal")
+        let store = FlashcardStore(practiceJournalDirectory: directory)
+        await store.open(vaultRoot: vault)
+        let original = card()
+        #expect(await store.add(original))
+        let url = file(vault)
+        let placeholder = url.deletingLastPathComponent().appendingPathComponent(".flashcards.json.icloud")
+        try FileManager.default.moveItem(at: url, to: placeholder)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        #expect(store.recordPracticeReview(.init(cardID: original.id, rating: .forgot, date: now), in: store.practiceVault))
+        #expect(store.recordPracticeReview(.init(cardID: original.id, rating: .remembered, date: now + 10), in: store.practiceVault))
+        #expect(store.practiceCards.first?.reviewCount == 2)
+        #expect(!(await store.syncPracticeReviews()))
+        #expect(store.error == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+
+        // Leave the old vault and load the pending reviews from disk in a fresh store.
+        await store.open(vaultRoot: vault.appendingPathComponent("other"))
+        let reopened = FlashcardStore(practiceJournalDirectory: directory)
+        await reopened.open(vaultRoot: vault)
+        try FileManager.default.moveItem(at: placeholder, to: url)
+        #expect(await reopened.syncPracticeReviews())
+        let saved = try await StudyFileWriter().load(url)
+        #expect(saved.cards.first?.failedReviews == 1)
+        #expect(saved.cards.first?.successfulReviews == 1)
+        #expect(saved.cards.first?.lastReviewAt == now + 10)
+        #expect(!saved.hasConflict)
+    }
+
+    @Test func replayingAnAlreadyWrittenPracticeBatchDoesNotCountReviewsTwice() async throws {
+        let vault = root()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let url = file(vault)
+        let writer = StudyFileWriter()
+        let original = card()
+        _ = try await writer.write([original], to: url, expectedRevision: nil)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let batch = PracticeReviewJournal(reviews: [
+            .init(cardID: original.id, rating: .forgot, date: now),
+            .init(cardID: original.id, rating: .remembered, date: now + 10),
+            .init(cardID: UUID(), rating: .remembered, date: now)
+        ])
+        let first = try await writer.applyPracticeReviews(batch, to: url)
+        let otherDevice = PracticeReviewJournal(reviews: [.init(cardID: original.id, rating: .hard, date: now + 20)])
+        let second = try await writer.applyPracticeReviews(otherDevice, to: url)
+        let replayed = try await writer.applyPracticeReviews(batch, to: url)
+        #expect(first.cards.first?.reviewCount == 2)
+        #expect(replayed.cards == second.cards)
+        #expect(replayed.revision == second.revision)
+        #expect(replayed.cards.count == 1)
+
+        let late = PracticeReviewJournal(reviews: [.init(cardID: original.id, rating: .forgot, date: now + 15)])
+        let merged = try await writer.applyPracticeReviews(late, to: url)
+        #expect(merged.cards.first?.reviewCount == 4)
+        #expect(merged.cards.first?.lastRating == .hard)
+        #expect(merged.cards.first?.lastReviewAt == now + 20)
+        #expect(merged.cards.first?.dueAt == second.cards.first?.dueAt)
+    }
+
+    @Test @MainActor func reviewCanBeRetriedAfterCloudPlaceholderIsDownloaded() async throws {
+        let vault = root()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        let store = FlashcardStore()
+        await store.open(vaultRoot: vault)
+        let original = card()
+        #expect(await store.add(original))
+        let url = file(vault)
+        let placeholder = url.deletingLastPathComponent().appendingPathComponent(".flashcards.json.icloud")
+        try FileManager.default.moveItem(at: url, to: placeholder)
+
+        #expect(!(await store.review(id: original.id, rating: .remembered)))
+        #expect(!store.isBlocked)
+        #expect(store.cards == [original])
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+
+        try FileManager.default.moveItem(at: placeholder, to: url)
+        #expect(await store.review(id: original.id, rating: .remembered))
+        let saved = try await StudyFileWriter().load(url)
+        #expect(saved.cards.first?.successfulReviews == 1)
+        #expect(!saved.hasConflict)
+    }
+
     @Test @MainActor func canvasProvenanceRoundTripsAndLegacyCardsDecode() throws {
         var value = card(); value.sourcePageID = UUID(); value.sourceRegion = Rect(x: -20, y: 0, width: 300, height: 200)
         value.sourceTextOrigin = .confirmedTranscription; value.sourceExcerpt = "猫"

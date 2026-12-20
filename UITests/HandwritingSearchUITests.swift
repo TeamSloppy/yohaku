@@ -1,6 +1,40 @@
 import XCTest
 
 final class HandwritingSearchUITests: XCTestCase {
+    @MainActor func testPreparedNotebookOpensWithoutCloudAndFocusKeepsInkTools() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--offline-school-fixture", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Можно заниматься без сети"].waitForExistence(timeout: 20))
+        let ready = XCTAttachment(screenshot: app.screenshot())
+        ready.name = "School readiness"
+        ready.lifetime = .keepAlways
+        add(ready)
+        app.buttons["today-shelf"].tap()
+        let notebook = app.buttons["shelf-open-日本語/Практика.studycanvas"]
+        XCTAssertTrue(notebook.waitForExistence(timeout: 8))
+        notebook.tap()
+        let canvas = app.scrollViews["pencil-canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 8))
+        let title = app.buttons["workspace-tab-日本語/Практика.studycanvas"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.label == "Практика" || title.label.hasPrefix("Практика, "), title.label)
+        let focus = app.buttons["notebook-focus"]
+        XCTAssertTrue(focus.isHittable)
+        focus.tap()
+        XCTAssertFalse(app.scrollViews["notebook-page-strip"].exists)
+        XCTAssertFalse(app.buttons["prepare-canvas-study"].exists)
+        let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.36))
+        start.press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.47)))
+        let writing = XCTAttachment(screenshot: app.screenshot())
+        writing.name = "Writing mode"
+        writing.lifetime = .keepAlways
+        add(writing)
+        focus.tap()
+        XCTAssertTrue(app.buttons["prepare-canvas-study"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["notebook-actions"].isHittable)
+    }
+
     @MainActor func testAuthoredNotebookTextSearchOpensExactSource() throws {
         let app = XCUIApplication(); app.launchArguments = ["--ui-testing"]; app.launchAtWorkspaceMenu()
         let search = app.searchFields.firstMatch

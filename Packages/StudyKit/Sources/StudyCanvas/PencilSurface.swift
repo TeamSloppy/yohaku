@@ -27,6 +27,7 @@ public struct PencilSurface: UIViewRepresentable {
     public var selecting: Bool
     public var movingObjects: Bool
     public var handle: CanvasHandle
+    public var drawWithFinger: Bool
     public var position: CanvasPosition
     public var navigation: SourceNavigationRequest?
     public var onNavigationApplied: (UUID) -> Void
@@ -35,11 +36,12 @@ public struct PencilSurface: UIViewRepresentable {
     public var onSelection: (SourceContext) -> Void
     public var onOpenLink: (String) -> Void
     public init(session: DocumentSession, pageID: UUID, selecting: Bool, movingObjects: Bool, handle: CanvasHandle,
-                position: CanvasPosition = .init(), navigation: SourceNavigationRequest? = nil,
+                drawWithFinger: Bool = false, position: CanvasPosition = .init(), navigation: SourceNavigationRequest? = nil,
                 onNavigationApplied: @escaping (UUID) -> Void = { _ in },
                 onPosition: @escaping (CanvasPosition) -> Void = { _ in },
                 selectionIncludesImage: Bool = true, onSelection: @escaping (SourceContext) -> Void, onOpenLink: @escaping (String) -> Void) {
         self.session = session; self.pageID = pageID; self.selecting = selecting; self.movingObjects = movingObjects
+        self.drawWithFinger = drawWithFinger
         self.handle = handle; self.position = position; self.onPosition = onPosition; self.onSelection = onSelection; self.onOpenLink = onOpenLink
         self.selectionIncludesImage = selectionIncludesImage
         self.navigation = navigation; self.onNavigationApplied = onNavigationApplied
@@ -53,6 +55,7 @@ public struct PencilSurface: UIViewRepresentable {
         view.onPosition = onPosition; view.onSelection = onSelection; view.onOpenLink = onOpenLink
         view.selectionIncludesImage = selectionIncludesImage
         view.onNavigationApplied = onNavigationApplied
+        view.setFingerDrawing(drawWithFinger)
         view.navigate(to: navigation)
         view.setMode(selecting: selecting, movingObjects: movingObjects, inputEnabled: isEnabled)
         view.updateContent()
@@ -78,6 +81,9 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
     private var selectedObject: UUID?
     private var startObjectFrame: Rect?
     private var imageTask: Task<Void, Never>?
+    private var pendingImages = Set<String>()
+    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
+    private var inkReadFailed = false
     private var inkReloadTask: Task<Void, Never>?
     private var inkReloadRequested = false
     private var inkReloadShouldRecenter = false
@@ -142,6 +148,10 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
         sourceHighlight.accessibilityLabel = String(localized: "Область источника")
         sourceHighlight.isHidden = true
         addSubview(sourceHighlight)
+        loadingIndicator.hidesWhenStopped = true
+        loadingIndicator.accessibilityLabel = String(localized: "Загрузка рукописи")
+        loadingIndicator.accessibilityIdentifier = "pencil-loading"
+        addSubview(loadingIndicator)
         interaction.onDrag = { [weak self] phase, start, end in self?.interact(phase: phase, start: start, end: end) }
         interaction.onTap = { [weak self] point in self?.selectObject(at: point) }
         picker.addObserver(canvas)
@@ -160,7 +170,12 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
         return PKToolPicker(toolItems: items)
     }
     public override func layoutSubviews() {
-        super.layoutSubviews(); decoration.frame = bounds; canvas.frame = bounds; interaction.frame = bounds
+        super.layoutSubviews()
+        let previousWidth = canvas.bounds.width
+        let previousZoom = canvas.zoomScale
+        let previousTop = canvas.contentOffset.y / max(0.01, previousZoom)
+        decoration.frame = bounds; canvas.frame = bounds; interaction.frame = bounds
+        loadingIndicator.center = CGPoint(x: bounds.midX, y: bounds.midY)
         var appliedInitialPosition = false
         if let page = page {
             updateCanvasContentSize()
@@ -172,6 +187,15 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
                 initialPosition = nil
                 self.focusAfterLayout = nil
                 focusOnWorldRect(focusAfterLayout)
+                appliedInitialPosition = true
+            } else if !isInfinity, initialPosition == nil, !drawing, !canvas.isZooming, previousWidth > 0,
+                      bounds.width > 0, abs(bounds.width - previousWidth) > 0.5,
+                      abs(previousZoom - min(1.5, previousWidth / page.width)) < 0.01 {
+                // Removing the page rail should free real writing space. Preserve
+                // the top of the sheet and leave a user's custom zoom untouched.
+                canvas.zoomScale = min(1.5, bounds.width / page.width)
+                updateCanvasContentSize()
+                canvas.contentOffset = CGPoint(x: 0, y: max(0, previousTop * canvas.zoomScale))
                 appliedInitialPosition = true
             } else if let initialPosition, !bounds.isEmpty {
                 canvas.zoomScale = initialPosition.zoom > 0 ? initialPosition.zoom : (isInfinity ? 1 : min(1.5, bounds.width / page.width))
@@ -205,6 +229,15 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
             : CGSize(width: page.width * canvas.zoomScale, height: page.height * canvas.zoomScale)
         if canvas.contentSize != size { canvas.contentSize = size }
     }
+    public func setFingerDrawing(_ enabled: Bool) {
+        #if !targetEnvironment(macCatalyst)
+        let policy: PKCanvasViewDrawingPolicy = enabled ? .anyInput : .pencilOnly
+        if canvas.drawingPolicy != policy {
+            finish()
+            canvas.drawingPolicy = policy
+        }
+        #endif
+    }
     public func setMode(selecting: Bool, movingObjects: Bool, inputEnabled: Bool = true) {
         let changed = self.selecting != selecting || self.movingObjects != movingObjects || self.inputEnabled != inputEnabled
         if self.inputEnabled && !inputEnabled { finish() }
@@ -213,7 +246,7 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
         self.inputEnabled = inputEnabled
         interaction.isUserInteractionEnabled = inputEnabled && (selecting || movingObjects)
         interaction.moving = movingObjects
-        canvas.isUserInteractionEnabled = inputEnabled && !selecting && !movingObjects && !loading
+        canvas.isUserInteractionEnabled = inputEnabled && !selecting && !movingObjects && !loading && !inkReadFailed
         // SwiftUI updates must not take focus back from a text field.
         if changed { updateInputOwnership() }
         updateToolPickerInset()
@@ -231,15 +264,29 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
         let wanted = Set(page.objects.filter { $0.kind == .image && $0.frame.intersects(Rect(visibleWorld.insetBy(dx: -512, dy: -512))) }.map(\.content))
         decoration.images = decoration.images.filter { wanted.contains($0.key) }
         let missing = wanted.subtracting(decoration.images.keys)
-        if !missing.isEmpty {
+        if pendingImages != missing {
             imageTask?.cancel()
-            imageTask = Task { [weak self] in
-                guard let self else { return }
-                for name in missing {
-                    do { let data = try await session.asset(name); try Task.checkCancellation(); decoration.images[name] = UIImage(data: data) }
-                    catch is CancellationError { return } catch { session.error = error.localizedDescription }
+            pendingImages = missing
+            if !missing.isEmpty {
+                imageTask = Task { [weak self] in
+                    guard let self else { return }
+                    for name in missing {
+                        do {
+                            let data = try await session.asset(name)
+                            try Task.checkCancellation()
+                            guard let image = UIImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
+                            let prepared = await image.byPreparingForDisplay()
+                            try Task.checkCancellation()
+                            decoration.images[name] = prepared ?? image
+                            pendingImages.remove(name)
+                            updateDecoration()
+                        } catch is CancellationError { return }
+                        catch {
+                            pendingImages.remove(name)
+                            session.error = error.localizedDescription
+                        }
+                    }
                 }
-                updateDecoration()
             }
         }
         let files = isInfinity ? page.shards.filter { loadedShardIDs.contains($0.id) }.map(\.file) : [page.drawingFile].compactMap { $0 }
@@ -291,17 +338,24 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
     }
     private func reloadInk(recenter: Bool = false) async {
         guard !drawing, !Task.isCancelled, let page else { return }
-        loading = true; canvas.isUserInteractionEnabled = false
-        defer {
-            loading = false
-            canvas.isUserInteractionEnabled = inputEnabled && !selecting && !movingObjects
-            applyPendingNavigation()
-        }
         let visible = visibleWorld, expanded = visible.insetBy(dx: -1024, dy: -1024)
         let shards = page.shards.filter { $0.bounds.intersects(Rect(expanded)) }
         let files = isInfinity ? shards.map(\.file) : [page.drawingFile].compactMap { $0 }
         let shardIDs = Set(shards.map(\.id))
         guard recenter || !hasLoadedInk || files != appliedFiles || shardIDs != loadedShardIDs else { return }
+        loading = true
+        canvas.isUserInteractionEnabled = false
+        let progress = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            self?.loadingIndicator.startAnimating()
+        }
+        defer {
+            progress.cancel()
+            loadingIndicator.stopAnimating()
+            loading = false
+            canvas.isUserInteractionEnabled = inputEnabled && !selecting && !movingObjects && !inkReadFailed
+            applyPendingNavigation()
+        }
         do {
             var strokes: [PKStroke] = []
             var cachedShards: [String: (drawing: PKDrawing, shard: InkShard)] = [:]
@@ -332,14 +386,19 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
                 )
             }
             applying = true
-            canvas.drawing = PKDrawing(strokes: strokes).transformed(using: CGAffineTransform(translationX: -origin.x, y: -origin.y))
+            inkReadFailed = false
             committedInk = PKDrawing(strokes: strokes)
+            canvas.drawing = origin == .zero ? committedInk :
+                committedInk.transformed(using: CGAffineTransform(translationX: -origin.x, y: -origin.y))
             committedShards = cachedShards
             canvas.undoManager?.removeAllActions()
             appliedFiles = files; loadedShardIDs = shardIDs; hasLoadedInk = true
             applying = false; updateDecoration()
         } catch is CancellationError { return }
-        catch { session.error = "Не удалось загрузить рукопись: \(error.localizedDescription)" }
+        catch {
+            inkReadFailed = true
+            session.error = "Не удалось загрузить рукопись: \(error.localizedDescription)"
+        }
     }
     public func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         clearSourceHighlight()
@@ -356,14 +415,16 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
         finish()
     }
     public func finish() {
-        guard !applying, !loading, let pageIndex = session.content.pages.firstIndex(where: { $0.id == pageID }) else { return }
+        guard !applying, !loading, !inkReadFailed, let pageIndex = session.content.pages.firstIndex(where: { $0.id == pageID }) else { return }
+        if !hasLoadedInk, session.content.pages[pageIndex].drawingFile != nil { return }
         if hasLoadedInk {
             let page = session.content.pages[pageIndex]
             let files = isInfinity ? page.shards.filter { loadedShardIDs.contains($0.id) }.map(\.file) : [page.drawingFile].compactMap { $0 }
             // This view must not write older ink over another view's commit or undo.
             guard files == appliedFiles else { return }
         }
-        let ink = canvas.drawing.transformed(using: CGAffineTransform(translationX: origin.x, y: origin.y))
+        let ink = origin == .zero ? canvas.drawing :
+            canvas.drawing.transformed(using: CGAffineTransform(translationX: origin.x, y: origin.y))
         // PencilKit's serialization can differ for equivalent drawings. Compare
         // ink itself so navigation and unchanged tiles don't create snapshots.
         guard !Self.sameInk(ink, committedInk) else { return }
@@ -472,8 +533,8 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
     }
     private func navigationEnded() {
         finish()
-        if isInfinity { requestInkReload(recenter: shouldRecenterInfiniteWindow) }
-        else { updateContent() }
+        updateContent()
+        if isInfinity && shouldRecenterInfiniteWindow { requestInkReload(recenter: true) }
     }
     private var shouldRecenterInfiniteWindow: Bool {
         guard isInfinity, canvas.zoomScale > 0 else { return false }

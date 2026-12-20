@@ -13,6 +13,14 @@ public final class DocumentSession {
     public var conflictPath: String?
     public let store: VaultStore
     private var assets: [String: Data] = [:]
+    // Only immutable SHA-named blobs are eligible. Older mutable assets must
+    // be re-read after external edits. Eviction never touches unsaved data.
+    private static let assetCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.countLimit = 128
+        return cache
+    }()
     private var editVersion = 0
     private var pendingSave: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
@@ -29,7 +37,7 @@ public final class DocumentSession {
         repairOnly = false
         let old = content
         mutation(&content)
-        if editingGroup == nil && old.contentRevision != content.contentRevision { recordUndo(old) }
+        if editingGroup == nil && (old.pages != content.pages || old.markdown != content.markdown) { recordUndo(old) }
         scheduleSave()
     }
     private func scheduleSave() {
@@ -42,7 +50,7 @@ public final class DocumentSession {
     }
     public func beginEditingGroup() { if editingGroup == nil { editingGroup = content } }
     public func endEditingGroup() {
-        if let old = editingGroup, old.contentRevision != content.contentRevision { recordUndo(old) }
+        if let old = editingGroup, old.pages != content.pages || old.markdown != content.markdown { recordUndo(old) }
         editingGroup = nil
     }
     public func undo() {
@@ -63,13 +71,20 @@ public final class DocumentSession {
     public func addAsset(_ data: Data, extension suffix: String) -> String {
         let name = Self.assetName(for: data, extension: suffix); assets[name] = data; return name
     }
-    nonisolated static func assetName(for data: Data, extension suffix: String) -> String {
+    nonisolated public static func assetName(for data: Data, extension suffix: String) -> String {
         let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         return "assets/\(hash).\(suffix)"
     }
     public func asset(_ name: String) async throws -> Data {
         if let data = assets[name] { return data }
-        return try await store.readAsset(path, name: name)
+        let hash = ((name as NSString).lastPathComponent as NSString).deletingPathExtension
+        guard hash.count == 64, hash.allSatisfy(\.isHexDigit), name.hasPrefix("assets/"),
+              name.split(separator: "/").count == 2 else { return try await store.readAsset(path, name: name) }
+        let key = (store.root.path + "/" + path + "/" + name) as NSString
+        if let data = Self.assetCache.object(forKey: key) { return data as Data }
+        let data = try await store.readAsset(path, name: name)
+        Self.assetCache.setObject(data as NSData, forKey: key, cost: data.count)
+        return data
     }
     public var protectedAssetNames: Set<String> {
         ([content] + undoHistory + redoHistory + [editingGroup].compactMap { $0 })

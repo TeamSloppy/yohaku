@@ -3,32 +3,55 @@ import SwiftUI
 
 struct ModelSettingsView: View {
     @Bindable var agent: AgentSession
+    let appleTVWordExport: AppleTVWordExport
     @Environment(\.dismiss) private var dismiss
     @State private var keyError: String?
     @State private var networkSettings = NetworkModelSettingsState()
     @State private var pronunciationSettings = PronunciationServiceSettings()
     @State private var showHub = false
     @State private var profile = DeviceModelProfile.capture()
+    @AppStorage("allow-remote-daily-phrases") private var remotePhrases = false
     @AppStorage(StudyFeedback.soundKey) private var studySounds = true
     var body: some View {
         NavigationStack {
             Form {
+                StudyReadingSettings()
                 Section("Практика") {
+                    if !agent.configuration.runsOnDevice {
+                        Toggle("Составлять фразы на сервере автоматически", isOn: $remotePhrases)
+                            .accessibilityIdentifier("allow-remote-daily-phrases")
+                        Text("При открытии занятия выбранная модель получит знакомые слова, их чтения и переводы. Остальные упражнения работают без этой отправки.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Toggle("Звуки верных ответов и завершения", isOn: $studySounds)
                         .accessibilityIdentifier("study-sounds-toggle")
                     Text("Короткий звон за верный ответ и мелодия в конце занятия.").font(.caption).foregroundStyle(.secondary)
                     Button("Послушать пример", systemImage: "speaker.wave.2") { StudyFeedback.shared.play(.correct) }
                         .disabled(!studySounds).accessibilityIdentifier("preview-study-sound")
                 }
+                AppleTVWordExportSettings(export: appleTVWordExport)
                 Section("Где работает модель") {
                     Picker("Провайдер", selection: $agent.configuration.provider) {
+                        Text("На устройстве · Apple Intelligence").tag(ModelConfiguration.Provider.apple)
                         Text("На устройстве · MLX").tag(ModelConfiguration.Provider.local)
                         Text("OpenAI / совместимый API").tag(ModelConfiguration.Provider.network)
                         Text("Codex · Device code").tag(ModelConfiguration.Provider.codex)
                         Text("Сервер Sloppy").tag(ModelConfiguration.Provider.sloppy)
                     }.pickerStyle(.menu).disabled(agent.running).accessibilityIdentifier("model-provider-picker")
                 }
-                if agent.configuration.provider == .local {
+                if agent.configuration.provider == .apple {
+                    Section("Apple Intelligence") {
+                        if let reason = agent.appleModelUnavailableReason {
+                            Label(reason, systemImage: "info.circle")
+                        } else {
+                            Label("Готова к работе на устройстве", systemImage: "checkmark.circle")
+                        }
+                        Text("Текстовая модель с контекстом 4096 токенов. Подходит для коротких вопросов и небольших фрагментов заметок.").font(.caption).foregroundStyle(.secondary)
+                        if !agent.appleModelRespondsInRussian {
+                            Text("Для запросов используйте японский или английский. Модель отвечает и переводит на английский.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } else if agent.configuration.provider == .local {
                     Section("Это устройство") { DeviceProfileView(profile: profile) { profile = .capture() } }
                     Section("Локальная модель") {
                         Button { showHub = true } label: { Label("Каталог Hugging Face и подбор", systemImage: "magnifyingglass") }.accessibilityIdentifier("open-huggingface-catalog")
@@ -55,20 +78,22 @@ struct ModelSettingsView: View {
                 } else {
                     NetworkModelSettingsView(agent: agent, state: networkSettings)
                 }
-                Section("Возможности выбранной модели") {
-                    if agent.configuration.provider == .local, let model = ModelCatalog.entry(for: agent.configuration.localID) {
-                        Label(model.images ? String(localized: "Изображения поддерживаются") : String(localized: "Только текст"), systemImage: model.images ? "photo" : "text.alignleft")
-                        Text("Эти компактные модели отвечают без инструментов агента.").font(.caption).foregroundStyle(.secondary)
-                    } else {
-                    Toggle("Поддерживает изображения", isOn: $agent.configuration.supportsImages)
-                    Label("Инструменты агента всегда включены", systemImage: "checkmark.circle.fill")
-                        .accessibilityIdentifier("agent-tools-always-enabled")
-                    Text("Укажите возможности по карточке модели. Наличие поддержки в провайдере не гарантирует её в конкретной модели.").font(.caption).foregroundStyle(.secondary)
-                    }
-                }.disabled(agent.running)
+                if agent.configuration.provider != .apple {
+                    Section("Возможности выбранной модели") {
+                        if agent.configuration.provider == .local, let model = ModelCatalog.entry(for: agent.configuration.localID) {
+                            Label(model.images ? String(localized: "Изображения поддерживаются") : String(localized: "Только текст"), systemImage: model.images ? "photo" : "text.alignleft")
+                            Text("Эти компактные модели отвечают без инструментов агента.").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Toggle("Поддерживает изображения", isOn: $agent.configuration.supportsImages)
+                            Label("Инструменты агента всегда включены", systemImage: "checkmark.circle.fill")
+                                .accessibilityIdentifier("agent-tools-always-enabled")
+                            Text("Укажите возможности по карточке модели. Наличие поддержки в провайдере не гарантирует её в конкретной модели.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.disabled(agent.running)
+                }
                 PronunciationServiceSettingsView(settings: pronunciationSettings)
                 Section("Об этом пространстве") {
-                    Text("Yohaku · 余白").font(.headline)
+                    StudyTypography.label("Yohaku · 余白").font(.headline)
                     Text("Заметки сохраняются в выбранной папке. iCloud Drive переносит файлы средствами системы. Локальная ошибка никогда не переключает модель на сеть.").font(.caption).foregroundStyle(.secondary)
                     if let duration = agent.lastDuration { Text("Последний ответ: \(duration)").font(.caption) }
                     if let peak = agent.lastLocalPeakMiB { Text("Пик памяти MLX: \(peak) МиБ (без интерфейса и системы)").font(.caption) }

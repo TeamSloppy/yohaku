@@ -58,7 +58,7 @@ struct DailyLessonStudyView: View {
             let quiz = step.card.phrasePractice?.question(for: step.card)
             Text(quiz != nil ? "Выберите перевод фразы" : step.mode == .recognition ? "Вспомните значение" : step.mode == .production ? "Напишите по-японски" : "Заполните пропуск")
                 .font(.caption).foregroundStyle(.secondary)
-            FlashcardFieldContent(text: step.exercise.prompt, drawing: step.exercise.promptHandwriting, maxHeight: 150)
+            FlashcardFieldContent(text: step.exercise.prompt, drawing: step.exercise.promptHandwriting, maxHeight: 150, japaneseSize: 34)
                 .font(.largeTitle).accessibilityIdentifier("study-prompt")
             Text(step.reason).font(.caption).foregroundStyle(.secondary)
             if revealed {
@@ -79,23 +79,23 @@ struct DailyLessonStudyView: View {
                     Text("Ответ не совпал. Оценка: «Не помню».").font(.caption).foregroundStyle(.orange)
                 }
                 if quiz == nil { FlashcardFieldContent(text: step.card.japanese, drawing: step.card.handwriting?.japanese) }
-                FlashcardFieldContent(text: step.card.reading, drawing: step.card.handwriting?.reading)
+                StudyReadingHint(card: step.card).id(step.id)
                 if quiz == nil { FlashcardFieldContent(text: step.card.translation, drawing: step.card.handwriting?.translation) }
                 if !step.card.example.isEmpty {
                     Text(step.source == nil ? "Пример" : "Придуманный пример").font(.caption)
-                    Text(step.card.example)
+                    StudyTypography.label(step.card.example)
                 }
                 if !step.card.note.isEmpty { Text(step.card.note) }
                 if let source = step.source {
                     Text("Из записи: \(source.path)").font(.caption)
                     Text(source.origin?.label ?? "Цитата источника").font(.caption)
-                    Text(source.quote).font(.caption)
+                    StudyTypography.label(source.quote, size: 13).font(.caption)
                 }
                 else {
                     if let path = step.card.sourcePath { Text("Из записи: \(path)").font(.caption) }
                     if let excerpt = step.card.sourceExcerpt {
                         Text(step.card.sourceTextOrigin?.label ?? "Цитата источника").font(.caption)
-                        Text(excerpt).font(.caption)
+                        StudyTypography.label(excerpt, size: 13).font(.caption)
                     }
                 }
             } else if let quiz {

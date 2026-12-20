@@ -1,9 +1,34 @@
 import Foundation
 
 enum FlashcardPracticeMode: String, CaseIterable, Identifiable {
-    case cards, quiz
+    case cards, quiz, kana, guided
     var id: String { rawValue }
-    var title: String { self == .cards ? "Карточки" : "Quiz" }
+    var title: String {
+        switch self {
+        case .cards: String(localized: "Карточки")
+        case .quiz: "Quiz"
+        case .kana: String(localized: "Кана")
+        case .guided: String(localized: "Тренировка")
+        }
+    }
+
+    var instructions: String {
+        switch self {
+        case .cards: String(localized: "Выберите слова и диапазон, полистайте карточки и проверьте себя без подсказок.")
+        case .quiz: String(localized: "Выберите перевод. Для quiz нужны слова с текстом и хотя бы два разных перевода.")
+        case .kana: String(localized: "Введите ответ хираганой или катаканой по написанию слова или его переводу.")
+        case .guided: String(localized: "Выбирайте перевод, вводите чтение и собирайте слова из знаков каны.")
+        }
+    }
+
+    func canPractice(_ card: Flashcard, vocabulary: [Flashcard]) -> Bool {
+        switch self {
+        case .cards: true
+        case .quiz: FlashcardQuiz.canPractice(card, vocabulary: vocabulary)
+        case .kana: FlashcardKanaQuestion(card: card) != nil
+        case .guided: FlashcardKanaQuestion(card: card) != nil || FlashcardQuiz.canPractice(card, vocabulary: vocabulary)
+        }
+    }
 }
 
 enum FlashcardStudyScope: String, CaseIterable, Identifiable {
@@ -39,17 +64,18 @@ enum FlashcardStudyPrompt: String, CaseIterable, Identifiable {
 
     /// A missing kana reading must never silently reveal romaji or a translation.
     static func kana(for card: Flashcard) -> String? {
-        for text in [card.japanese, card.reading] {
-            let text = text.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isKana: (Unicode.Scalar) -> Bool = {
-                (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value)
-            }
-            if text.unicodeScalars.contains(where: isKana), text.unicodeScalars.allSatisfy({
-                isKana($0) || CharacterSet.whitespacesAndNewlines.contains($0) ||
-                [0x3099, 0x309A, 0x309D, 0x309E, 0x30FC, 0x30FD, 0x30FE, 0x30FB, 0x3001, 0x3002].contains($0.value)
-            }) { return text }
-        }
-        return nil
+        FlashcardAnswer.kanaText(card.japanese) ?? FlashcardAnswer.kanaText(card.reading)
+    }
+}
+
+struct PracticeFilter: Equatable {
+    var sourcePath: String?
+    var search = ""
+    var mistakesOnly = false
+
+    func includes(_ card: Flashcard) -> Bool {
+        (sourcePath == nil || card.sourcePath == sourcePath) &&
+        (!mistakesOnly || card.hasMistakes) && (search.isEmpty || card.matchesSearch(search))
     }
 }
 
@@ -111,6 +137,59 @@ enum FlashcardAnswer {
         return !answer.isEmpty && (answer == normalized(card.japanese) ||
             (!card.reading.isEmpty && answer == normalized(card.reading)))
     }
+
+    static func kanaText(_ response: String) -> String? {
+        let text = response.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isKana: (Unicode.Scalar) -> Bool = {
+            (0x3041...0x3096).contains($0.value) || (0x30A1...0x30FA).contains($0.value)
+        }
+        guard text.unicodeScalars.contains(where: isKana), text.unicodeScalars.allSatisfy({
+            isKana($0) || CharacterSet.whitespacesAndNewlines.contains($0) ||
+            [0x3099, 0x309A, 0x309D, 0x309E, 0x30FC, 0x30FD, 0x30FE, 0x30FB, 0x3001, 0x3002].contains($0.value)
+        }) else { return nil }
+        return text
+    }
+
+    static func kanaLetters(_ text: String) -> String {
+        String(text.filter { !$0.isWhitespace && !"・、。".contains($0) })
+    }
+}
+
+struct FlashcardKanaQuestion {
+    let prompt: String
+    let answer: String
+
+    init?(card: Flashcard) {
+        guard let answer = FlashcardStudyPrompt.kana(for: card) else { return nil }
+        let writtenWord = card.japanese.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasKanji = writtenWord.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let prompt = hasKanji ? writtenWord : card.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, !Self.matches(prompt, answer: answer) else { return nil }
+        self.prompt = prompt
+        self.answer = answer
+    }
+
+    var letterCount: Int { FlashcardAnswer.kanaLetters(answer).count }
+
+    func matches(_ response: String) -> Bool { Self.matches(response, answer: answer) }
+
+    private static func matches(_ response: String, answer: String) -> Bool {
+        guard let response = FlashcardAnswer.kanaText(response) else { return false }
+        let letters = FlashcardAnswer.kanaLetters(response)
+        let expected = FlashcardAnswer.kanaLetters(answer)
+        if letters == expected { return true }
+        guard let katakana = letters.applyingTransform(.hiraganaToKatakana, reverse: false) else { return false }
+        return katakana == expected.applyingTransform(.hiraganaToKatakana, reverse: false)
+    }
+
+    func tiles(using generator: inout some RandomNumberGenerator) -> [Character]? {
+        let letters = FlashcardAnswer.kanaLetters(answer)
+        guard (1...9).contains(letters.count) else { return nil }
+        let hasHiragana = letters.unicodeScalars.contains { (0x3041...0x3096).contains($0.value) }
+        let bank = hasHiragana ? "あいうえおかきくけこさしすせそたちつてとなにぬねの" : "アイウエオカキクケコサシスセソタチツテトナニヌネノ"
+        let distractors = bank.filter { !letters.contains($0) }.shuffled(using: &generator).prefix(3)
+        return (Array(letters) + distractors).shuffled(using: &generator)
+    }
 }
 
 struct FlashcardQuizChoice: Identifiable, Equatable {
@@ -165,6 +244,31 @@ enum FlashcardQuiz {
     }
 }
 
+enum FlashcardPracticeQuestion {
+    case translation(FlashcardQuizQuestion)
+    case kana(FlashcardKanaQuestion)
+    case kanaTiles(FlashcardKanaQuestion, [Character])
+
+    static func make(for card: Flashcard, mode: FlashcardPracticeMode, index: Int, vocabulary: [Flashcard]) -> Self? {
+        if mode == .cards { return nil }
+        if mode == .quiz { return FlashcardQuiz.question(for: card, vocabulary: vocabulary).map(Self.translation) }
+        let kana = FlashcardKanaQuestion(card: card)
+        if mode == .kana { return kana.map(Self.kana) }
+
+        if index % 3 == 0, let quiz = FlashcardQuiz.question(for: card, vocabulary: vocabulary) {
+            return .translation(quiz)
+        }
+        if let kana {
+            var generator = SystemRandomNumberGenerator()
+            if index % 3 != 2, let tiles = kana.tiles(using: &generator) {
+                return .kanaTiles(kana, tiles)
+            }
+            return .kana(kana)
+        }
+        return FlashcardQuiz.question(for: card, vocabulary: vocabulary).map(Self.translation)
+    }
+}
+
 /// A bounded main round followed by one automatic round of mistakes.
 /// Further rounds are explicit, so repeated failure never traps the learner.
 struct FlashcardPracticeSession {
@@ -179,6 +283,15 @@ struct FlashcardPracticeSession {
         var seen = Set<UUID>()
         queue = exercises.filter { seen.insert($0.id).inserted }
         initialCount = queue.count
+    }
+
+    init(shuffling exercises: [FlashcardExercise], avoiding previousOrder: [UUID],
+         using generator: inout some RandomNumberGenerator) {
+        self.init(exercises: exercises)
+        queue.shuffle(using: &generator)
+        if queue.count > 1, queue.map(\.id) == previousOrder {
+            queue.swapAt(0, Int.random(in: 1..<queue.count, using: &generator))
+        }
     }
 
     var current: FlashcardExercise? { queue.indices.contains(index) ? queue[index] : nil }

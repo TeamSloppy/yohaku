@@ -23,6 +23,7 @@ struct Flashcard: Codable, Identifiable, Equatable, Sendable {
     var materialID: UUID?
     var appliedMaterialOperationID: UUID?
     var appliedLessonOperationID: UUID?
+    var appliedPracticeReviewIDs: [String: UUID]?
     var sourcePath: String?
     var sourcePageID: UUID?
     var sourceExcerpt: String?
@@ -193,27 +194,44 @@ enum FlashcardScheduler {
     private var transactionTail: Task<Void, Never>?
     private(set) var isBlocked = true
     private let onCardsChanged: (@MainActor ([Flashcard]) async -> Void)?
+    private let practiceJournalDirectory: URL
+    private var practiceJournalURL: URL?
+    private var practiceJournal: PracticeReviewJournal?
+    private var practiceSyncTask: Task<Void, Never>?
 
-    init(writer: any StudyFileWriting = StudyFileWriter(), onCardsChanged: (@MainActor ([Flashcard]) async -> Void)? = nil) {
+    init(writer: any StudyFileWriting = StudyFileWriter(),
+         practiceJournalDirectory: URL = URL.applicationSupportDirectory.appendingPathComponent("Yohaku/PracticeReviews"),
+         onCardsChanged: (@MainActor ([Flashcard]) async -> Void)? = nil) {
         self.writer = writer
+        self.practiceJournalDirectory = practiceJournalDirectory
         self.onCardsChanged = onCardsChanged
     }
 
+    var practiceVault: URL? { fileURL }
+    var practiceCards: [Flashcard] { practiceJournal?.applying(to: cards) ?? cards }
+
     var dueCards: [Flashcard] {
-        cards.filter { $0.dueAt <= Date() }.sorted { $0.dueAt < $1.dueAt }
+        practiceCards.filter { $0.dueAt <= Date() }.sorted { $0.dueAt < $1.dueAt }
     }
 
     var mistakeCards: [Flashcard] {
-        cards.filter(\.hasMistakes).sorted {
+        practiceCards.filter(\.hasMistakes).sorted {
             if $0.failedReviews == $1.failedReviews { return $0.dueAt < $1.dueAt }
             return $0.failedReviews > $1.failedReviews
         }
     }
 
-    func open(vaultRoot: URL) async {
+    func open(vaultRoot: URL, journalRoot: URL? = nil) async {
         epoch = UUID()
         let request = epoch
         let url = vaultRoot.appendingPathComponent(".workspace/flashcards.json")
+        practiceSyncTask?.cancel()
+        practiceSyncTask = nil
+        // Keep pending reviews from the pre-replica version under the same vault key.
+        let original = (journalRoot ?? vaultRoot).appendingPathComponent(".workspace/flashcards.json")
+        let journalURL = PracticeReviewJournal.url(for: original, in: practiceJournalDirectory)
+        practiceJournalURL = journalURL
+        practiceJournal = try? PracticeReviewJournal.load(journalURL)
         fileURL = url
         cards = []
         isLoaded = false
@@ -227,7 +245,6 @@ enum FlashcardScheduler {
                 cards = snapshot.cards
                 revision = snapshot.revision
                 isBlocked = snapshot.hasConflict
-                error = snapshot.hasConflict ? StudyFileError.conflict.localizedDescription : nil
                 isLoaded = true
                 await onCardsChanged?(snapshot.cards)
                 return epoch == request
@@ -238,6 +255,32 @@ enum FlashcardScheduler {
                 return false
             }
         }
+        if epoch == request { schedulePracticeSync() }
+    }
+
+    func refreshFromDisk() async {
+        let request = epoch
+        _ = await enqueue { [self] in
+            guard epoch == request, let url = fileURL else { return false }
+            do {
+                let snapshot = try await writer.load(url)
+                guard epoch == request else { return false }
+                let changed = cards != snapshot.cards
+                cards = snapshot.cards
+                revision = snapshot.revision
+                isBlocked = snapshot.hasConflict
+                isLoaded = true
+                error = snapshot.hasConflict ? StudyFileError.conflict.localizedDescription : nil
+                if changed { await onCardsChanged?(snapshot.cards) }
+                return epoch == request
+            } catch {
+                guard epoch == request else { return false }
+                isBlocked = true
+                self.error = error.localizedDescription
+                return false
+            }
+        }
+        if epoch == request { schedulePracticeSync() }
     }
 
     @discardableResult func recoverSavedVersion() async -> Bool {
@@ -487,6 +530,7 @@ enum FlashcardScheduler {
             updated.lastReviewAt = current.lastReviewAt
             updated.lastRating = current.lastRating
             updated.appliedLessonOperationID = current.appliedLessonOperationID
+            updated.appliedPracticeReviewIDs = current.appliedPracticeReviewIDs
             updated.phrasePractice = current.phrasePractice
             cards[index] = updated
             return true
@@ -507,6 +551,55 @@ enum FlashcardScheduler {
             guard let index = cards.firstIndex(where: { $0.id == id }) else { return false }
             cards[index] = FlashcardScheduler.review(cards[index], rating: rating, now: now)
             return true
+        }
+    }
+
+    func recordPracticeReview(_ review: PracticeReview, in vault: URL?) -> Bool {
+        guard let vault, vault == fileURL, var journal = practiceJournal, let journalURL = practiceJournalURL else { return false }
+        journal.reviews.append(review)
+        practiceJournal = journal
+        schedulePracticeSync()
+        do {
+            try journal.save(journalURL)
+            return true
+        } catch { return false }
+    }
+
+    private func schedulePracticeSync() {
+        guard practiceSyncTask == nil, practiceJournal?.reviews.isEmpty == false else { return }
+        let request = epoch
+        practiceSyncTask = Task { [weak self] in
+            while !Task.isCancelled, self?.epoch == request, self?.practiceJournal?.reviews.isEmpty == false {
+                if await self?.syncPracticeReviews() == false {
+                    do { try await Task.sleep(for: .seconds(15)) }
+                    catch { break }
+                }
+            }
+            if self?.epoch == request { self?.practiceSyncTask = nil }
+        }
+    }
+
+    @discardableResult func syncPracticeReviews() async -> Bool {
+        let request = epoch
+        return await enqueue { [self] in
+            guard epoch == request, let journal = practiceJournal, let url = fileURL, let journalURL = practiceJournalURL else { return false }
+            guard !journal.reviews.isEmpty else { return true }
+            do {
+                let snapshot = try await writer.applyPracticeReviews(journal, to: url)
+                guard epoch == request, var pending = practiceJournal else { return false }
+                pending.reviews.removeFirst(journal.reviews.count)
+                // Preserve the receipt prefix in memory if the journal cannot yet be shortened on disk.
+                let cleared = (try? pending.save(journalURL)) != nil
+                if cleared { practiceJournal = pending }
+                let changed = cards != snapshot.cards
+                cards = snapshot.cards
+                revision = snapshot.revision
+                if isBlocked { error = nil }
+                isBlocked = snapshot.hasConflict
+                isLoaded = true
+                if changed { await onCardsChanged?(snapshot.cards) }
+                return cleared
+            } catch { return false }
         }
     }
 
