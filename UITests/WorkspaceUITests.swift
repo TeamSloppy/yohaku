@@ -9,6 +9,8 @@ import XCTest
         let status = app.descendants(matching: .any)["file-sync-status-日本語/Начало.md"].firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertTrue(status.label.contains("Выгружен"), app.debugDescription)
+        XCTAssertFalse(app.buttons["sync-icloud"].exists)
+        app.buttons["vault-status"].tap()
         let sync = app.buttons["sync-icloud"]
         XCTAssertTrue(sync.waitForExistence(timeout: 5)); XCTAssertTrue(sync.isHittable)
         sync.tap()
@@ -16,11 +18,28 @@ import XCTest
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
         XCTAssertTrue(app.staticTexts["icloud-offline-count"].label.contains("2 из 2"))
         XCTAssertFalse(app.staticTexts["icloud-sync-error"].exists)
+        app.buttons["close-vault-status"].tap()
         app.buttons["choose-vault-menu"].tap()
         app.buttons["cloud-download-help"].tap()
         XCTAssertTrue(app.alerts["Доступ к файлам без интернета"].waitForExistence(timeout: 5))
         app.alerts.buttons["Понятно"].tap()
     }
+    func testDownloadCloudVaultDespiteDisabledAutomaticDownload() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--cloud-sync-fixture", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launchAtWorkspaceMenu()
+        let item = app.descendants(matching: .any)["file-sync-status-日本語/Начало.md"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 10))
+        XCTAssertTrue(item.label.contains("Выгружен"))
+        app.buttons["choose-vault-menu"].tap()
+        app.buttons["download-icloud-vault"].tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Синхронизирован"), object: item)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed)
+        app.buttons["vault-status"].tap()
+        XCTAssertTrue(app.staticTexts["icloud-offline-count"].label.contains("2 из 2"))
+        XCTAssertFalse(app.staticTexts["icloud-sync-error"].exists)
+    }
+
     private func captureToday(_ app: XCUIApplication, name: String) throws {
         let url = URL.temporaryDirectory.appendingPathComponent("today-design-\(name)-\(UUID().uuidString).png")
         try app.screenshot().pngRepresentation.write(to: url)
@@ -46,7 +65,7 @@ import XCTest
             let scroll = app.scrollViews["today-scroll"]
             for _ in 0..<8 {
                 if choose.exists && choose.isHittable { break }
-                scroll.swipeDown()
+                scroll.swipeUp()
             }
             XCTAssertTrue(choose.exists && choose.isHittable, app.debugDescription)
             choose.tap()
@@ -562,6 +581,64 @@ import XCTest
         XCTAssertTrue(app.descendants(matching: .any)["study-complete"].waitForExistence(timeout: 8))
     }
 
+    func testKanaTableAndListShareTheSameWords() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--kana-table-fixture", "--learning-fixture", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU", "-study-show-reading", "YES"]
+        app.launch()
+        let library = app.buttons["today-library"]
+        XCTAssertTrue(library.waitForExistence(timeout: 20))
+        try captureToday(app, name: "today-home")
+        library.tap()
+        let toggle = app.buttons["toggle-kana-table"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        try captureToday(app, name: "vocabulary")
+        toggle.tap()
+        let jump = app.buttons["kana-index-う"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 8))
+        jump.tap()
+        let sea = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "table-word-", "海")).firstMatch
+        XCTAssertTrue(sea.waitForExistence(timeout: 5))
+        XCTAssertTrue(sea.wait(for: \.isHittable, toEqual: true, timeout: 3))
+        try captureToday(app, name: "kana-table")
+        let table = app.scrollViews["kana-table-horizontal"]
+        let before = sea.frame.minX
+        table.swipeLeft()
+        XCTAssertLessThan(sea.frame.minX, before)
+        table.swipeRight()
+        sea.tap()
+        let cancel = app.buttons["cancel-flashcard-editor"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        toggle.tap()
+        XCTAssertTrue(app.collectionViews["study-library-scroll"].waitForExistence(timeout: 5))
+    }
+
+    func testPhotoEntryAndPracticeWordPicker() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--learning-fixture", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        let library = app.buttons["today-library"]
+        XCTAssertTrue(library.waitForExistence(timeout: 15))
+        library.tap()
+        let photo = app.buttons["import-photo"]
+        XCTAssertTrue(photo.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["study-mode-cards"].exists)
+        photo.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["photo-library"].firstMatch.waitForExistence(timeout: 8))
+        app.buttons["Закрыть"].firstMatch.tap()
+        app.buttons["study-flashcards"].tap()
+        for mode in ["cards", "quiz", "kana", "guided"] {
+            XCTAssertTrue(app.buttons["study-mode-\(mode)"].waitForExistence(timeout: 5))
+        }
+        app.buttons["study-choose-words"].tap()
+        app.buttons["study-word-0"].tap()
+        app.buttons["study-apply-words"].tap()
+        XCTAssertTrue(app.staticTexts["study-selected-count"].label.hasSuffix(": 1"))
+        app.buttons["study-start-selection"].tap()
+        XCTAssertTrue(app.staticTexts["study-browse-progress"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["study-browse-next"].isEnabled)
+    }
+
     func testQuizIncorrectChoiceReturnsInSecondRound() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"]
@@ -569,8 +646,11 @@ import XCTest
         try openStudyLibrary(app)
         let translations = ["猫": "кошка", "犬": "собака", "鳥": "птица"]
         for word in translations.keys.sorted() { try addTextCard(app, word: word, translation: translations[word]!) }
-        app.segmentedControls["study-practice-mode"].buttons.element(boundBy: 1).tap()
         app.buttons["study-flashcards"].tap()
+        let mode = app.buttons["study-mode-quiz"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 8))
+        mode.tap()
+        XCTAssertTrue(mode.wait(for: \.isSelected, toEqual: true, timeout: 4))
         startSelectedPractice(app)
         let prompt = app.descendants(matching: .any).matching(identifier: "study-prompt").firstMatch
         XCTAssertTrue(prompt.waitForExistence(timeout: 8))
@@ -612,8 +692,11 @@ import XCTest
         try openStudyLibrary(app)
         try addTextCard(app, word: "ねこ", translation: "кошка")
         try addTextCard(app, word: "犬", translation: "собака")
-        app.segmentedControls["study-practice-mode"].buttons.element(boundBy: 2).tap()
         app.buttons["study-flashcards"].tap()
+        let mode = app.buttons["study-mode-kana"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 8))
+        mode.tap()
+        XCTAssertTrue(mode.wait(for: \.isSelected, toEqual: true, timeout: 4))
         XCTAssertTrue(app.staticTexts["study-selected-count"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["study-selected-count"].label.hasSuffix(": 1"))
         startSelectedPractice(app)
@@ -644,8 +727,11 @@ import XCTest
         try openStudyLibrary(app)
         let translations = ["ねこ": "кошка", "いぬ": "собака", "とり": "птица"]
         for (word, translation) in translations { try addTextCard(app, word: word, translation: translation) }
-        app.segmentedControls["study-practice-mode"].buttons.element(boundBy: 3).tap()
         app.buttons["study-flashcards"].tap()
+        let mode = app.buttons["study-mode-guided"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 8))
+        mode.tap()
+        XCTAssertTrue(mode.wait(for: \.isSelected, toEqual: true, timeout: 4))
         startSelectedPractice(app)
 
         let prompt = app.descendants(matching: .any)["study-prompt"].firstMatch
@@ -734,6 +820,15 @@ import XCTest
         let response = app.textFields["study-response"].exists
             ? app.textFields["study-response"] : app.textViews["study-response"]
         XCTAssertTrue(response.waitForExistence(timeout: 8))
+        app.buttons["answer-by-hand"].tap()
+        XCTAssertFalse(app.buttons["answer-stroke-guide"].exists)
+        drawStroke(in: app, field: "study-ink-response")
+        let clear = app.buttons["study-ink-response-clear"]
+        XCTAssertTrue(clear.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        app.buttons["answer-keyboard"].tap()
+        app.buttons["answer-by-hand"].tap()
+        XCTAssertTrue(clear.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        app.buttons["answer-keyboard"].tap()
         response.tap()
         response.typeText("猫")
         let keyboard = app.keyboards.firstMatch
@@ -747,6 +842,7 @@ import XCTest
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Extra practice keyboard on compact iPhone"; screenshot.lifetime = .keepAlways; add(screenshot)
         check.tap()
+        XCTAssertTrue(app.buttons["answer-stroke-guide"].waitForExistence(timeout: 5))
         app.buttons["rate-flashcard-Помню"].tap()
         XCTAssertTrue(more.waitForExistence(timeout: 8))
         more.tap()
@@ -772,7 +868,8 @@ import XCTest
         app.buttons["study-flashcards"].tap()
         XCTAssertTrue(app.buttons["study-start-selection"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["study-selected-count"].label.hasSuffix(": 3"))
-        let entire = app.switches["study-entire-list"]
+        app.buttons["study-choose-words"].tap()
+        let entire = app.switches["study-range"]
         entire.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         let first = app.textFields["study-range-first"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
@@ -782,6 +879,7 @@ import XCTest
         if selectAll.waitForExistence(timeout: 2) { selectAll.tap() }
         first.typeText("2")
         XCTAssertEqual(first.value as? String, "2")
+        app.buttons["study-apply-words"].tap()
         XCTAssertTrue(app.staticTexts["study-selected-count"].label.hasSuffix(": 2"))
         app.buttons["study-start-selection"].tap()
         let progress = app.staticTexts["study-browse-progress"]
@@ -824,7 +922,8 @@ import XCTest
     private func startSelectedPractice(_ app: XCUIApplication) {
         let start = app.buttons["study-start-selection"]
         XCTAssertTrue(start.waitForExistence(timeout: 8))
-        if app.buttons["study-workflow"].exists {
+        if app.buttons["study-mode-cards"].isSelected {
+            app.buttons["study-options"].tap()
             app.buttons["study-workflow"].tap()
             app.buttons.matching(NSPredicate(format: "label IN %@", ["Сразу проверка", "Test Immediately"])).firstMatch.tap()
             app.buttons["study-prompt-style"].tap()
@@ -865,6 +964,71 @@ import XCTest
             dx: (face.frame.midX / app.frame.width) + dx,
             dy: face.frame.midY / app.frame.height + dy))
         start.press(forDuration: 0.05, thenDragTo: end)
+    }
+
+    func testStrokeGuideAndFreePracticeFromDictionary() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--learning-fixture", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launch()
+        XCTAssertTrue(app.buttons["today-library"].waitForExistence(timeout: 20))
+        app.buttons["today-library"].tap()
+        let open = app.buttons.matching(identifier: "open-stroke-guide").firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        try captureToday(app, name: "stroke-list")
+        open.tap()
+        let counter = app.staticTexts["stroke-number"]
+        XCTAssertTrue(counter.waitForExistence(timeout: 6))
+        let next = app.buttons["stroke-next"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        next.tap()
+        XCTAssertTrue(app.buttons["stroke-previous"].isEnabled)
+        try captureToday(app, name: "stroke-watch")
+        let current = try XCTUnwrap(Int(counter.label.split(separator: " ")[1]))
+        app.buttons["stroke-previous"].tap()
+        XCTAssertTrue(counter.label.contains("Штрих \(current - 1) из"))
+        app.buttons["stroke-speed"].tap()
+        app.buttons["stroke-replay"].tap()
+        let modes = app.segmentedControls["stroke-mode"]
+        modes.buttons.element(boundBy: 1).tap()
+        let board = app.descendants(matching: .any)["kana-tracing-board"].firstMatch
+        XCTAssertTrue(board.waitForExistence(timeout: 5))
+        XCTAssertEqual(board.frame.width, board.frame.height, accuracy: 2)
+        try captureToday(app, name: "stroke-trace")
+        modes.buttons.element(boundBy: 2).tap()
+        XCTAssertTrue(board.label.contains("Напишите"))
+        app.buttons["close-stroke-guide"].tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+    }
+
+    func testInkZoomUndoRedoAndClear() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launchAtWorkspaceMenu()
+        XCTAssertTrue(app.buttons["open-flashcards"].waitForExistence(timeout: 15))
+        app.buttons["open-flashcards"].tap()
+        XCTAssertTrue(app.buttons["add-flashcard"].waitForExistence(timeout: 8))
+        app.buttons["add-flashcard"].tap()
+        let field = "flashcard-ink-japanese"
+        let undo = app.buttons[field + "-undo"]
+        let clear = app.buttons[field + "-clear"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 6))
+        XCTAssertFalse(undo.isEnabled)
+        drawStroke(in: app, field: field)
+        XCTAssertTrue(undo.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        undo.tap()
+        XCTAssertFalse(clear.isEnabled)
+        app.buttons[field + "-redo"].tap()
+        XCTAssertTrue(clear.isEnabled)
+        clear.tap()
+        XCTAssertFalse(clear.isEnabled)
+        undo.tap()
+        XCTAssertTrue(clear.isEnabled)
+        XCTAssertFalse(app.buttons["flashcard-ink-reading-undo"].isEnabled)
+        let canvas = app.descendants(matching: .any)[field].firstMatch
+        let height = canvas.frame.height
+        app.buttons[field + "-zoom"].tap()
+        XCTAssertGreaterThan(canvas.frame.height, 1.9 * height)
+        try captureToday(app, name: "ink-zoom")
     }
 
     func testHandwrittenVocabularyCardCanBeEditedAndStudied() throws {
@@ -945,10 +1109,15 @@ import XCTest
 
         app.buttons["flashcard-ink-reading-tools"].tap()
         XCTAssertFalse(pencil.waitForExistence(timeout: 2))
+        // Return to the first field after scrolling the second above the palette.
+        let mode = app.segmentedControls["flashcard-input-mode"]
+        if !mode.isHittable {
+            let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.27))
+            edge.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.86)))
+        }
         // Open again, then change input mode: the native palette must disappear.
         app.buttons["flashcard-ink-japanese-tools"].tap()
         XCTAssertTrue(pencil.waitForExistence(timeout: 5))
-        let mode = app.segmentedControls["flashcard-input-mode"]
         mode.buttons.element(boundBy: 1).tap()
         XCTAssertTrue(app.textFields["flashcard-japanese"].waitForExistence(timeout: 5))
         XCTAssertFalse(pencil.exists)
@@ -977,6 +1146,7 @@ import XCTest
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
         app.launchAtWorkspaceMenu()
+        app.buttons["choose-vault-menu"].tap()
         let settings = app.buttons["open-model-settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 15)); settings.tap()
         let hub = app.buttons["open-huggingface-catalog"]

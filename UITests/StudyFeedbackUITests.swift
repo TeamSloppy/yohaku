@@ -33,6 +33,7 @@ import XCTest
         app.launch()
         XCTAssertTrue(app.scrollViews["today-scroll"].waitForExistence(timeout: 15))
         app.buttons["open-workspace-menu"].tap()
+        app.buttons["choose-vault-menu"].tap()
         app.buttons["open-model-settings"].tap()
         let toggle = app.switches["study-sounds-toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
@@ -45,6 +46,7 @@ import XCTest
         app.terminate(); app.launch()
         XCTAssertTrue(app.buttons["open-workspace-menu"].waitForExistence(timeout: 8))
         app.buttons["open-workspace-menu"].tap()
+        app.buttons["choose-vault-menu"].tap()
         app.buttons["open-model-settings"].tap()
         XCTAssertEqual(toggle.value as? String, "0")
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()

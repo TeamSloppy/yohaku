@@ -2,7 +2,7 @@ import SwiftUI
 
 struct FlashcardStudyView: View {
     @Bindable var store: FlashcardStore
-    let mode: FlashcardPracticeMode
+    @State var mode: FlashcardPracticeMode
     @Binding var previousOrder: [UUID]
     var filter = PracticeFilter()
     var suppliedExercises: [FlashcardExercise]? = nil
@@ -17,6 +17,7 @@ struct FlashcardStudyView: View {
     @State private var promptStyle: FlashcardStudyPrompt = .mixed
     @State private var revealed = false
     @State private var response = ""
+    @State private var input = PracticeInput()
     @State private var responseDrawing: Data?
     @State private var handwritingTools = FlashcardDrawingTools()
     @State private var question: FlashcardPracticeQuestion?
@@ -33,6 +34,9 @@ struct FlashcardStudyView: View {
     @FocusState private var responseFocused: Bool
 
     private var exercise: FlashcardExercise? { session.current }
+    private var writingAnswer: Bool {
+        mode == .cards && !revealed && exercise?.mode != .recognition && (exercise?.card.handwriting?.japanese != nil || input.writesByHand)
+    }
     private var canSwipe: Bool { mode == .cards && revealed && !submitting }
     private var canCheck: Bool {
         switch question {
@@ -63,7 +67,7 @@ struct FlashcardStudyView: View {
         NavigationStack {
             Group {
                 if !started, suppliedExercises == nil {
-                    FlashcardStudySetupView(store: store, mode: mode, filter: filter) { exercises, browse, prompt in
+                    FlashcardStudySetupView(store: store, mode: $mode, filter: filter) { exercises, browse, prompt in
                         selectedExercises = exercises
                         promptStyle = prompt
                         started = true
@@ -76,8 +80,11 @@ struct FlashcardStudyView: View {
                     VStack(spacing: 12) {
                         progress
                         ViewThatFits(in: .vertical) {
-                            studyContent(exercise, allowsUpwardSwipe: true)
-                                .fixedSize(horizontal: false, vertical: true)
+                            // Keep one live PencilKit canvas when zooming changes the required height.
+                            if !writingAnswer {
+                                studyContent(exercise, allowsUpwardSwipe: true)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             ScrollView {
                                 studyContent(exercise, allowsUpwardSwipe: false)
                             }
@@ -90,7 +97,7 @@ struct FlashcardStudyView: View {
                     .safeAreaInset(edge: .bottom) {
                         VStack(spacing: 12) {
                             reviewSaveNotice
-                            if !revealed, mode != .cards || exercise.card.handwriting?.japanese == nil {
+                            if !revealed && !writingAnswer {
                                 responseInput(exercise)
                             }
                             controls(exercise)
@@ -152,10 +159,17 @@ struct FlashcardStudyView: View {
     private func studyContent(_ exercise: FlashcardExercise, allowsUpwardSwipe: Bool) -> some View {
         VStack(spacing: 20) {
             cardDeck(exercise, allowsUpwardSwipe: allowsUpwardSwipe)
-            if !revealed, mode == .cards, exercise.card.handwriting?.japanese != nil { responseInput(exercise) }
+            if writingAnswer { responseInput(exercise) }
             if case .translation(let quiz) = question { quizChoices(quiz) }
             if case .kanaTiles(let kana, let tiles) = question { tileChoices(tiles, limit: kana.letterCount) }
-            if revealed { details(exercise.card) }
+            if revealed {
+                if let responseDrawing {
+                    Text("Ваш ответ").font(.caption)
+                    FlashcardFieldContent(text: "", drawing: responseDrawing, maxHeight: 90)
+                }
+                if !exercise.card.japanese.isEmpty { StrokeGuideButton(word: exercise.card.japanese, identifier: "answer-stroke-guide") }
+                details(exercise.card)
+            }
         }
         .frame(maxWidth: 620)
         .frame(maxWidth: .infinity)
@@ -265,9 +279,8 @@ struct FlashcardStudyView: View {
                 Text("Используйте хирагану или катакану.").font(.caption).foregroundStyle(.secondary)
             }
         } else if mode == .cards, exercise.mode != .recognition {
-            if exercise.card.handwriting?.japanese != nil {
-                FlashcardHandwritingField(title: "Напишите по памяти", identifier: "study-ink-response", drawing: $responseDrawing, tools: handwritingTools)
-            } else {
+            PracticeAnswerInput(identifier: "study-ink-response", requiresInk: exercise.card.handwriting?.japanese != nil,
+                                tools: handwritingTools, input: $input, response: $response, drawing: $responseDrawing) {
                 TextField("Введите ответ по-японски", text: $response, axis: .vertical)
                     .lineLimit(1...3)
                     .textFieldStyle(.roundedBorder).font(.title3)
@@ -357,10 +370,6 @@ struct FlashcardStudyView: View {
     private func details(_ card: Flashcard) -> some View {
         DisclosureGroup("Пример, заметки и произношение", isExpanded: $showsDetails) {
             VStack(spacing: 14) {
-                if responseDrawing != nil {
-                    Text("Ваш ответ").font(.caption).foregroundStyle(.secondary)
-                    FlashcardFieldContent(text: "", drawing: responseDrawing, maxHeight: 70)
-                }
                 if !card.example.isEmpty { StudyTypography.label(card.example) }
                 if !card.note.isEmpty { Label(card.note, systemImage: "lightbulb") }
                 if let excerpt = card.sourceExcerpt, !excerpt.isEmpty {
@@ -386,7 +395,7 @@ struct FlashcardStudyView: View {
                     Label("Дальше", systemImage: "arrow.right")
                         .frame(maxWidth: .infinity, minHeight: 36)
                 }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .buttonStyle(VocabularyButtonStyle())
                     .accessibilityIdentifier("quiz-next")
                     .disabled(submitting)
             } else {
@@ -399,7 +408,7 @@ struct FlashcardStudyView: View {
             }
         } else if mode == .cards {
             Button(exercise.mode == .recognition ? "Показать ответ" : "Проверить") { reveal() }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .buttonStyle(VocabularyButtonStyle())
                 .accessibilityIdentifier("reveal-flashcard")
         } else if mode == .quiz {
             Text("Выберите перевод").font(.callout).foregroundStyle(.secondary)
@@ -414,7 +423,7 @@ struct FlashcardStudyView: View {
             Button { reveal() } label: {
                 Text("Проверить").frame(maxWidth: .infinity, minHeight: 36)
             }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            .buttonStyle(VocabularyButtonStyle())
             .disabled(!canCheck || submitting)
             .accessibilityIdentifier("study-check-answer")
         }
@@ -494,26 +503,25 @@ struct FlashcardStudyView: View {
     }
 
     private var practiceCandidates: [Flashcard] {
-        store.practiceCards.filter { filter.includes($0) && mode.canPractice($0, vocabulary: store.cards) }
+        mode.eligibleCards(store.practiceCards.filter(filter.includes), vocabulary: store.cards)
     }
 
     private func startRound(supplied: [FlashcardExercise]? = nil) {
         practiceVault = store.practiceVault
         practiceVocabulary = store.cards
         let now = Date()
-        let candidates = practiceCandidates
-        let due = candidates.filter { $0.dueAt <= now }
         var exercises: [FlashcardExercise]
         if let selectedExercises {
             // Keep the chosen IDs even after reviews make "new" cards familiar.
-            let current = Dictionary(store.practiceCards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let current = Dictionary(mode.eligibleCards(store.practiceCards, vocabulary: practiceVocabulary).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             exercises = selectedExercises.compactMap { selected in
                 guard let card = current[selected.id],
-                      promptStyle != .kana || FlashcardStudyPrompt.kana(for: card) != nil,
-                      mode.canPractice(card, vocabulary: practiceVocabulary) else { return nil }
+                      promptStyle != .kana || FlashcardStudyPrompt.kana(for: card) != nil else { return nil }
                 return promptStyle.exercise(for: card)
             }
         } else {
+            let candidates = practiceCandidates
+            let due = candidates.filter { $0.dueAt <= now }
             exercises = supplied.map { DailyLessonPlanner.resolve($0, cards: store.practiceCards, materials: suppliedMaterials(), now: now) }
                 ?? FlashcardPracticeQueue.exercises(for: due.isEmpty ? candidates : due, now: now,
                     limit: candidates.count, includeFuture: due.isEmpty)
@@ -541,6 +549,7 @@ struct FlashcardStudyView: View {
         revealed = false
         showsDetails = false
         response = ""
+        input = PracticeInput()
         responseDrawing = nil
         selectedChoice = nil
         selectedTiles = []
@@ -629,146 +638,6 @@ struct FlashcardStudyView: View {
     }
 }
 
-private struct FlashcardStudySetupView: View {
-    let store: FlashcardStore
-    let mode: FlashcardPracticeMode
-    let filter: PracticeFilter
-    let onStart: ([FlashcardExercise], Bool, FlashcardStudyPrompt) -> Void
-    @State private var scope: FlashcardStudyScope = .new
-    @State private var useRange = false
-    @State private var first = "1"
-    @State private var last = ""
-    @State private var browseFirst = true
-    @State private var prompt: FlashcardStudyPrompt = .kana
-    @State private var initialized = false
-
-    private var eligible: [Flashcard] {
-        store.practiceCards.filter { filter.includes($0) && mode.canPractice($0, vocabulary: store.cards) }
-    }
-    private var selection: FlashcardStudySelection {
-        FlashcardStudySelection(scope: scope, first: useRange ? Int(first) ?? 0 : 1,
-                                last: useRange ? Int(last) ?? 0 : nil)
-    }
-    private var candidates: [Flashcard] { selection.candidates(in: eligible) }
-    private var selected: [Flashcard] { selection.cards(in: eligible) }
-    private var missingKana: Int { selected.filter { FlashcardStudyPrompt.kana(for: $0) == nil }.count }
-    private var canStart: Bool {
-        !selected.isEmpty && (mode != .cards || prompt != .kana || missingKana == 0)
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                if let path = filter.sourcePath { Label(path, systemImage: "book.closed").font(.subheadline) }
-                if filter.mistakesOnly { Label("Ошибки", systemImage: "arrow.counterclockwise") }
-                if !filter.search.isEmpty { Label(filter.search, systemImage: "magnifyingglass") }
-                Picker("Какие слова", selection: $scope) {
-                    ForEach(FlashcardStudyScope.allCases) { Text($0.title).tag($0) }
-                }
-                .accessibilityIdentifier("study-word-scope")
-                Text("Новые — слова, на которые вы ещё не отвечали. Просмотр карточек не меняет прогресс.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                Toggle("Выбрать весь список", isOn: Binding(get: { !useRange }, set: { useRange = !$0 }))
-                    .accessibilityIdentifier("study-entire-list")
-                if useRange {
-                    rangeField("От слова", text: $first, identifier: "study-range-first")
-                    rangeField("До слова включительно", text: $last, identifier: "study-range-last")
-                }
-                Text("Доступно слов: \(candidates.count)")
-                    .accessibilityIdentifier("study-available-count")
-                if useRange, selected.isEmpty, !candidates.isEmpty {
-                    Text("Укажите диапазон от 1 до \(candidates.count). Конец не должен быть раньше начала.")
-                        .foregroundStyle(.red).accessibilityIdentifier("study-range-error")
-                }
-                if candidates.isEmpty {
-                    Text("В этом списке нет слов. Выберите другой список или добавьте карточки.")
-                        .foregroundStyle(.secondary)
-                }
-            } header: { Text("Объём занятия") } footer: {
-                Text("Номера идут по порядку добавления внутри выбранного списка. Лимита в 20 слов нет.")
-            }
-            if mode == .cards {
-                Section("Как заниматься") {
-                    Picker("Начало занятия", selection: $browseFirst) {
-                        Text("Сначала карточки").tag(true)
-                        Text("Сразу проверка").tag(false)
-                    }
-                    .accessibilityIdentifier("study-workflow")
-                    Picker("В проверке", selection: $prompt) {
-                        ForEach(FlashcardStudyPrompt.allCases) { Text($0.title).tag($0) }
-                    }
-                    .accessibilityIdentifier("study-prompt-style")
-                    Text(prompt == .mixed
-                         ? "Чередование слова, перевода и пропуска в примере."
-                         : "Вспомните значение. Перевод и примеры появятся после «Показать ответ».")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if prompt == .kana, missingKana > 0 {
-                        Text("Без записи каной: \(missingKana). Добавьте чтение каной в карточки или выберите «Слово».")
-                            .font(.caption).foregroundStyle(.orange)
-                            .accessibilityIdentifier("study-missing-kana")
-                    }
-                }
-            }
-            Section("Выбранные слова") {
-                if let card = selected.first {
-                    boundary(card, number: useRange ? Int(first) ?? 1 : 1)
-                }
-                if selected.count > 1, let card = selected.last {
-                    boundary(card, number: useRange ? Int(last) ?? selected.count : selected.count)
-                }
-            }
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .scrollContentBackground(.hidden)
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 10) {
-                Text("Слов в сессии: \(selected.count)").font(.headline)
-                    .accessibilityIdentifier("study-selected-count")
-                Button(mode == .cards && browseFirst ? "Начать с карточек" : "Начать проверку") {
-                    guard canStart else { return }
-                    let style: FlashcardStudyPrompt = mode == .cards ? prompt : .word
-                    onStart(selected.map { style.exercise(for: $0) }, mode == .cards && browseFirst, style)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(!canStart).accessibilityIdentifier("study-start-selection")
-            }
-            .frame(maxWidth: .infinity).padding().background(Palette.background)
-        }
-        .onAppear {
-            guard !initialized else { return }
-            initialized = true
-            if filter != PracticeFilter() || !eligible.contains(where: { $0.reviewCount == 0 }) { scope = .all }
-            if !StudyCompanion.shared.showsReading || missingKana > 0 { prompt = .word }
-        }
-        .onChange(of: scope) { _, _ in first = "1"; last = String(candidates.count) }
-        .onChange(of: useRange) { _, enabled in
-            if enabled { first = "1"; last = String(candidates.count) }
-        }
-    }
-
-    private func rangeField(_ title: LocalizedStringKey, text: Binding<String>, identifier: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            TextField("Номер", text: text)
-                .keyboardType(.numberPad).multilineTextAlignment(.trailing)
-                .frame(maxWidth: 100).accessibilityLabel(title).accessibilityIdentifier(identifier)
-        }
-    }
-
-    private func boundary(_ card: Flashcard, number: Int) -> some View {
-        HStack {
-            Text("№ \(number)").font(.caption).foregroundStyle(.secondary)
-            FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 36)
-            Spacer()
-            FlashcardFieldContent(text: card.translation, drawing: card.handwriting?.translation, maxHeight: 36)
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
 private struct FlashcardBrowseView: View {
     @State var session: FlashcardBrowseSession
     let onPractice: () -> Void
@@ -814,7 +683,7 @@ private struct FlashcardBrowseView: View {
                 }
                 .buttonStyle(.bordered)
                 Button("Перейти к проверке", action: onPractice)
-                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .buttonStyle(VocabularyButtonStyle())
                     .accessibilityIdentifier("study-browse-practice")
             }
             .frame(maxWidth: 620).frame(maxWidth: .infinity).padding(24).background(Palette.background)

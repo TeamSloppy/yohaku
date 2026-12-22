@@ -358,14 +358,10 @@ struct WorkspaceView: View {
     }
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
-                StudyTypography.label("余白", size: 27).foregroundStyle(Palette.accent)
-                VStack(alignment: .leading, spacing: 2) { Text("Y O H A K U").font(.caption.bold()); Text("пространство для учёбы").font(.caption2).foregroundStyle(.secondary) }
-            }.padding(22)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Button { studyPath = [.today] } label: {
-                        Label("Сегодня", systemImage: "sun.max")
+                        Label("Сегодня", systemImage: "sun.max.fill")
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .padding(.horizontal, 12)
@@ -377,8 +373,8 @@ struct WorkspaceView: View {
                         studyPath = [.library]
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: "brain.head.profile")
-                            Text("Библиотека").font(.subheadline.weight(.medium))
+                            Image(systemName: "rectangle.stack.fill")
+                            Text("Словарь").font(.subheadline.weight(.medium))
                             Spacer()
                             if !workspace.flashcards.dueCards.isEmpty {
                                 Text("\(workspace.flashcards.dueCards.count)")
@@ -398,11 +394,11 @@ struct WorkspaceView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(Palette.accent)
                     .padding(.horizontal, 16)
-                    .padding(.top, 14)
-                    .accessibilityLabel("Открыть изучение")
+                    .padding(.top, 2)
+                    .accessibilityLabel("Словарь")
                     .accessibilityIdentifier("open-flashcards")
                     HStack { Text("МОИ ЗАМЕТКИ").font(.caption2.weight(.semibold)).tracking(1.2); Spacer(); Menu { creationMenu(folder: "") } label: { Image(systemName: "plus") } }
-                        .foregroundStyle(.secondary).padding(.horizontal, 20).padding(.top, 26).padding(.bottom, 10)
+                        .foregroundStyle(.secondary).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
                         .dropDestination(for: String.self) { paths, _ in
                             return move(paths, into: "")
                         }
@@ -427,62 +423,45 @@ struct WorkspaceView: View {
                         }
                     }.padding(.horizontal, 10)
                 }
-                .padding(.bottom, 12)
+                .padding(.vertical, 10)
             }
             .scrollBounceBehavior(.basedOnSize)
             .accessibilityIdentifier("workspace-sidebar-content")
-            Spacer(minLength: 0)
-            VStack(spacing: 14) {
-                HStack {
-                    Image(systemName: workspace.isUsingICloud ? "icloud" : "folder")
-                    Text(workspace.isUsingICloud ? "iCloud · Yohaku" : (workspace.root?.lastPathComponent ?? "Yohaku")).lineLimit(1)
-                    Spacer()
-                    Menu {
-                        if workspace.isUsingICloud {
-                            Toggle("Автоматически скачивать файлы", isOn: $workspace.automaticallyDownloadCloudFiles)
-                            Button("Как избежать выгрузки файлов", systemImage: "info.circle") { showCloudDownloadHelp = true }
-                                .accessibilityIdentifier("cloud-download-help")
-                            Divider()
+            Divider()
+            HStack(spacing: 4) {
+                Menu {
+                    Button("Модели и настройки", systemImage: "slider.horizontal.3") { workspace.showSettings = true }
+                        .accessibilityIdentifier("open-model-settings")
+                    Section(workspace.isUsingICloud ? "iCloud · Yohaku" : workspace.root?.lastPathComponent ?? "Yohaku") {
+                        Button("Загрузить из iCloud", systemImage: "icloud.and.arrow.down") {
+                            Task { await workspace.downloadICloudData() }
                         }
+                        .disabled(workspace.isRequestingCloudSync)
+                        .accessibilityIdentifier("download-icloud-vault")
                         Button("Использовать iCloud", systemImage: "icloud") { Task { await workspace.useDefaultICloudVault() } }
-                            .disabled(workspace.isOpeningICloud)
                         if workspace.isUsingICloud || workspace.root == nil ||
                             workspace.root.map({ !WorkspaceModel.isSameLocation($0, WorkspaceModel.legacyLocalVaultURL) }) == true {
                             Button("Открыть хранилище на устройстве", systemImage: "internaldrive") { Task { await workspace.useLocalVault() } }
                         }
                         Button("Выбрать другую папку", systemImage: "folder") { workspace.showFolderPicker = true }
-                    } label: { Image(systemName: "ellipsis") }
-                        .accessibilityLabel("Выбрать хранилище")
-                        .accessibilityIdentifier("choose-vault-menu")
-                }
-                if workspace.isOpeningICloud {
-                    ProgressView("Открываю iCloud…").controlSize(.small)
-                }
-                if workspace.isUsingICloud {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button { Task { await workspace.synchronizeWithICloud() } } label: {
-                            HStack(spacing: 8) {
-                                if workspace.isRequestingCloudSync { ProgressView().controlSize(.small) }
-                                else { Image(systemName: "arrow.triangle.2.circlepath.icloud") }
-                                Text("Синхронизировать iCloud")
-                                Spacer(minLength: 0)
-                            }.frame(minHeight: 44)
-                        }
-                        .disabled(workspace.isRequestingCloudSync)
-                        .accessibilityIdentifier("sync-icloud")
-                        FileSyncStatusLabel(status: workspace.cloudSyncStatus)
-                            .accessibilityIdentifier("icloud-sync-status")
-                        Text("На устройстве: \(workspace.offlineCount) из \(workspace.documentCount)")
-                            .font(.caption2).accessibilityIdentifier("icloud-offline-count")
-                        if let error = workspace.cloudSyncError ?? workspace.cloudSyncStatus.detail {
-                            Text(error).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("icloud-sync-error")
+                    }.disabled(workspace.isOpeningICloud)
+                    if workspace.isUsingICloud {
+                        Section {
+                            Toggle("Автоматически скачивать файлы", isOn: $workspace.automaticallyDownloadCloudFiles)
+                            Button("Как избежать выгрузки файлов", systemImage: "info.circle") { showCloudDownloadHelp = true }
+                                .accessibilityIdentifier("cloud-download-help")
                         }
                     }
+                } label: {
+                    Label("Настройки", systemImage: "gearshape.fill")
+                        .font(.system(.subheadline, design: .rounded, weight: .bold))
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                Button { workspace.showSettings = true } label: { HStack { Image(systemName: "slider.horizontal.3"); Text("Модели и настройки"); Spacer() } }
-                    .accessibilityIdentifier("open-model-settings")
-            }.font(.caption).foregroundStyle(.secondary).padding(20)
+                .accessibilityIdentifier("choose-vault-menu")
+                VaultStatusButton(workspace: workspace)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 4)
         }
         .background(Palette.surface)
         .searchable(
@@ -667,6 +646,86 @@ private struct FileTree: View {
     }
 }
 
+private struct VaultStatusButton: View {
+    let workspace: WorkspaceModel
+    @State private var showingDetails = false
+
+    private var status: VaultFileSyncStatus {
+        if workspace.isOpeningICloud { return .init(.downloading) }
+        guard workspace.isUsingICloud else { return .init(.local) }
+        if workspace.cloudSyncError != nil { return .init(.failed, detail: workspace.cloudSyncError) }
+        let current = workspace.cloudSyncStatus
+        switch current.state {
+        case .failed, .conflict, .uploading, .downloading: return current
+        default: break
+        }
+        if workspace.isRequestingCloudSync { return .init(.checking) }
+        if !workspace.pendingUploads.isEmpty { return .init(.waitingForUpload) }
+        return current
+    }
+
+    var body: some View {
+        let current = status
+        let label = FileSyncStatusLabel(status: current)
+        let busy = [.checking, .uploading, .downloading].contains(current.state)
+        let warning = [.failed, .conflict].contains(current.state)
+        Button { showingDetails = true } label: {
+            Group {
+                if busy { ProgressView().controlSize(.small) }
+                else { Image(systemName: workspace.isUsingICloud ? label.symbol : "internaldrive.fill").font(.title3.bold()) }
+            }
+            .foregroundStyle(warning ? Color.orange : Palette.accent)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Состояние хранилища")
+        .accessibilityValue(workspace.cloudDownloadProgress ?? label.title)
+        .accessibilityIdentifier("vault-status")
+        .popover(isPresented: $showingDetails) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text(workspace.isUsingICloud ? "iCloud · Yohaku" : workspace.root?.lastPathComponent ?? "Yohaku")
+                            .font(.system(.headline, design: .rounded, weight: .bold))
+                        Spacer()
+                        Button("Закрыть", systemImage: "xmark.circle.fill") { showingDetails = false }
+                            .labelStyle(.iconOnly).font(.title2).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("close-vault-status")
+                    }
+                    label.accessibilityIdentifier("icloud-sync-status")
+                    if workspace.isOpeningICloud {
+                        Text(workspace.cloudDownloadProgress ?? String(localized: "Открываю iCloud…"))
+                            .accessibilityIdentifier("icloud-download-progress")
+                    }
+                    if workspace.isUsingICloud {
+                        ProgressView(value: Double(min(workspace.offlineCount, workspace.documentCount)),
+                                     total: Double(max(workspace.documentCount, 1)))
+                        Text("На устройстве: \(workspace.offlineCount) из \(workspace.documentCount)")
+                            .accessibilityIdentifier("icloud-offline-count")
+                        Label(workspace.offlineStudyReady ? "Словарь и прогресс на устройстве" : "Словарь или прогресс ещё загружаются",
+                              systemImage: workspace.offlineStudyReady ? "checkmark.circle.fill" : "clock")
+                        if let error = workspace.cloudSyncError ?? current.detail {
+                            Text(error).foregroundStyle(.orange).accessibilityIdentifier("icloud-sync-error")
+                        }
+                        Button { Task { await workspace.synchronizeWithICloud() } } label: {
+                            Label("Синхронизировать iCloud", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .buttonStyle(VocabularyButtonStyle())
+                        .disabled(workspace.isRequestingCloudSync || workspace.isOpeningICloud)
+                        .accessibilityIdentifier("sync-icloud")
+                    } else if !workspace.isOpeningICloud {
+                        Button { Task { await workspace.downloadICloudData() } } label: {
+                            Label("Загрузить из iCloud", systemImage: "icloud.and.arrow.down")
+                        }.buttonStyle(VocabularyButtonStyle())
+                    }
+                    if let error = workspace.error { Text(error).foregroundStyle(.orange) }
+                }.font(.subheadline).padding(20)
+            }
+            .frame(idealWidth: 360, idealHeight: workspace.isUsingICloud ? 340 : 205)
+            .presentationDetents([.medium, .large])
+        }
+    }
+}
+
 private struct FileSyncStatusLabel: View {
     let status: VaultFileSyncStatus
     var body: some View {
@@ -681,7 +740,7 @@ private struct FileSyncStatusLabel: View {
         .accessibilityElement(children: .combine)
         .help(status.detail ?? title)
     }
-    private var title: String {
+    var title: String {
         switch status.state {
         case .local, .downloaded: String(localized: "На устройстве")
         case .synced: String(localized: "Синхронизирован · на устройстве")
@@ -695,7 +754,7 @@ private struct FileSyncStatusLabel: View {
         case .failed: String(localized: "Ошибка синхронизации")
         }
     }
-    private var symbol: String {
+    var symbol: String {
         switch status.state {
         case .cloudOnly: "icloud.and.arrow.down"
         case .synced: "checkmark.icloud"

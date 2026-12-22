@@ -75,6 +75,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        NSCameraUsageDescription: Снимок страницы для добавления японских слов в словарь.
         NSPhotoLibraryUsageDescription: Добавление изображений в заметки и карточек со словами в альбом для Apple TV.
         NSMicrophoneUsageDescription: Запись вашего произношения для сравнения с японским образцом.
         NSSpeechRecognitionUsageDescription: Локальная проверка произнесённого японского текста.

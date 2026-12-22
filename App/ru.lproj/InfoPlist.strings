@@ -1,3 +1,4 @@
 "CFBundleDisplayName" = "Yohaku";
 "NSPhotoLibraryUsageDescription" = "Добавление изображений в заметки и карточек со словами в альбом для Apple TV.";
 "NSLocalNetworkUsageDescription" = "Подключение к выбранному вами серверу языковой модели.";
+"NSCameraUsageDescription" = "Снимок страницы для добавления японских слов в словарь.";

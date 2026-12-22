@@ -1,3 +1,4 @@
 "CFBundleDisplayName" = "Yohaku";
 "NSPhotoLibraryUsageDescription" = "Add images to notes and word cards to a photo album for Apple TV.";
 "NSLocalNetworkUsageDescription" = "Connect to your selected language model server.";
+"NSCameraUsageDescription" = "Photograph a page to add Japanese words to your dictionary.";

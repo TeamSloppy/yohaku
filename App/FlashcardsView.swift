@@ -4,7 +4,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private enum StudyLibrarySection: String, CaseIterable, Identifiable {
-    case today = "Повторение"
     case all = "Все"
     case mistakes = "Ошибки"
     var id: String { rawValue }
@@ -13,17 +12,20 @@ private enum StudyLibrarySection: String, CaseIterable, Identifiable {
 struct FlashcardsView: View {
     @Bindable var workspace: WorkspaceModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showTable = false
     @State private var editor: FlashcardDraft?
     @State private var showStudy = false
-    @State private var practiceMode: FlashcardPracticeMode = .cards
+    @State private var showPhotoImport = false
     @State private var previousStudyOrder: [UUID] = []
     @State private var showMaterials = false
     @State private var showGenerator = false
     @State private var showReminderSettings = false
     @State private var cardToDelete: Flashcard?
+    @State private var strokeCard: Flashcard?
     @State private var cardToShare: Flashcard?
-    @State private var section: StudyLibrarySection = .today
+    @State private var section: StudyLibrarySection = .all
     @State private var tracingAlphabet: KanaAlphabet?
     @State private var searchText = ""
 
@@ -33,66 +35,29 @@ struct FlashcardsView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            List {
-                Section {
-                    kanaAssignments
-                    Button("Предложения из записей · \(workspace.materials.records.filter { $0.disposition == .pending }.count)") { showMaterials = true }
-                        .frame(maxWidth: .infinity).padding(10)
-                        .accessibilityIdentifier("open-study-materials")
-                }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Palette.background)
-                if store.cards.isEmpty {
-                    ContentUnavailableView {
-                        Label("Пока нечего изучать", systemImage: "rectangle.stack")
-                    } description: {
-                        Text("Добавьте выражение из заметки, вручную или попросите помощника создать набор по теме.")
-                    } actions: {
-                        VStack(spacing: 12) {
-                            Button("Добавить выражение") { editor = FlashcardDraft() }.buttonStyle(.borderedProminent)
-                            Button("Создать по теме") { showGenerator = true }.buttonStyle(.bordered)
-                        }
-                    }
-                    .listRowBackground(Palette.background)
-                    .accessibilityIdentifier("flashcards-empty-state")
-                } else {
-                    Section {
-                        Picker("Раздел", selection: $section) {
-                            ForEach(StudyLibrarySection.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .accessibilityIdentifier("study-library-section")
-                        practiceModePicker
-                    }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Palette.background)
-                    libraryContent
-                }
+            if showTable && !store.cards.isEmpty {
+                tableView
+            } else {
+                listView
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(12)
-            .contentMargins(.top, 12)
-            .scrollContentBackground(.hidden)
-            .scrollDismissesKeyboard(.interactively)
-            .accessibilityIdentifier("study-library-scroll")
         }
+        .fontDesign(.rounded)
         .background(Palette.background)
         .alert("Не удалось сохранить карточки", isPresented: Binding(
-            get: { !showStudy && store.error != nil }, set: { if !$0 && !showStudy { store.error = nil } }
+            get: { !showStudy && !showPhotoImport && store.error != nil }, set: { if !$0 && !showStudy { store.error = nil } }
         )) {
             if store.isBlocked {
                 Button("Загрузить сохранённую версию") { Task { await store.recoverSavedVersion() } }
             }
             Button("Закрыть", role: .cancel) { }
         } message: { Text(store.error ?? "") }
-        .navigationTitle("Изучение")
+        .navigationTitle("Словарь")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Поиск по словам в карточках")
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Слово, чтение или перевод")
         .sheet(item: $editor) { value in
             FlashcardEditorSheet(editor: value, store: store)
         }
+        .sheet(item: $strokeCard) { card in StrokeGuide(word: card.japanese) }
         .sheet(item: $cardToShare) { card in
             FlashcardShareSheet(card: card)
         }
@@ -110,8 +75,14 @@ struct FlashcardsView: View {
         .sheet(isPresented: $showGenerator) {
             FlashcardGeneratorSheet(workspace: workspace)
         }
+        .sheet(isPresented: $showPhotoImport) {
+            PhotoVocabularyView(workspace: workspace) {
+                searchText = ""
+                section = .all
+            }
+        }
         .fullScreenCover(isPresented: $showStudy) {
-            FlashcardStudyView(store: store, mode: practiceMode, previousOrder: $previousStudyOrder, filter: practiceFilter)
+            FlashcardStudyView(store: store, mode: .cards, previousOrder: $previousStudyOrder, filter: .init(search: searchText, mistakesOnly: section == .mistakes))
         }
         .fullScreenCover(item: $tracingAlphabet) { alphabet in
             KanaTracingView(alphabet: alphabet, onCompleted: workspace.learningProfile.recordKana)
@@ -131,134 +102,148 @@ struct FlashcardsView: View {
         }
     }
 
-    private var kanaAssignments: some View {
-        HStack(spacing: 12) {
-            ForEach(KanaAlphabet.allCases) { alphabet in
-                Button { tracingAlphabet = alphabet } label: {
-                    HStack(spacing: 10) {
-                        StudyTypography.label(alphabet.example, size: 22).font(.title2).foregroundStyle(Palette.accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(alphabet.title).font(.subheadline.weight(.semibold))
-                            Text("Пропись · 46 знаков").font(.caption).foregroundStyle(.secondary)
+    private var listView: some View {
+        List {
+            if searchText.isEmpty {
+                Section {
+                    kanaAssignments
+                    let count = workspace.materials.records.filter { $0.disposition == .pending }.count
+                    Button { showMaterials = true } label: {
+                        HStack {
+                            Image(systemName: "tray.fill").foregroundStyle(.purple)
+                            Text("Предложения из записей").font(.subheadline.bold())
+                            Spacer()
+                            Text("\(count)").font(.subheadline.bold())
+                            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
                         }
-                        Spacer(minLength: 0)
+                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .studyPanel(tint: .purple, radius: 14)
                     }
-                    .padding(12)
+                    .buttonStyle(.plain).padding(.bottom, 5)
+                    .accessibilityIdentifier("open-study-materials")
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Palette.background)
+            }
+            if store.cards.isEmpty {
+                ContentUnavailableView("Словарь пока пуст", systemImage: "character.book.closed",
+                    description: Text("Сфотографируйте страницу, выберите скриншот или добавьте слово вручную."))
+                    .listRowBackground(Palette.background)
+                    .accessibilityIdentifier("flashcards-empty-state")
+            } else {
+                libraryContent
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(10)
+        .contentMargins(.top, 8)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .accessibilityIdentifier("study-library-scroll")
+    }
+
+    @ViewBuilder private var tableView: some View {
+        let cards = searchResults
+        if cards.isEmpty {
+            if searchText.isEmpty { emptyMistakes } else { noResults }
+        } else {
+            KanaVocabularyTable(groups: KanaWordGroup.groups(in: cards)) { card in
+                editor = FlashcardDraft(card: card)
+            } actions: { card in
+                cardActions(card)
+            }
+        }
+    }
+
+    private var kanaAssignments: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            ForEach(KanaAlphabet.allCases) { alphabet in
+                let tint: Color = alphabet == .hiragana ? .blue : .orange
+                Button { tracingAlphabet = alphabet } label: {
+                    HStack(spacing: 8) {
+                        StudyTypography.label(alphabet.example, size: 21).foregroundStyle(tint)
+                            .frame(width: 38, height: 38).background(tint.opacity(0.14), in: Circle())
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(LocalizedStringKey(alphabet.title)).font(.subheadline.bold())
+                            Text("Пропись").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14))
+                    .studyPanel(tint: tint, radius: 16)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Пропись \(alphabet.title)")
                 .accessibilityIdentifier("trace-\(alphabet.rawValue)")
             }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        }.padding(.bottom, 12).padding(.top, 3)
     }
 
     private var header: some View {
-        Group {
-            if horizontalSizeClass == .compact {
-                compactHeader
-            } else {
-                regularHeader
+        let wide = horizontalSizeClass == .regular || verticalSizeClass == .compact
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 10))
+        return VStack(spacing: 10) {
+            layout {
+                HStack(spacing: 10) {
+                    Button { showPhotoImport = true } label: {
+                        Label("По фото", systemImage: "camera.fill")
+                    }
+                    .buttonStyle(VocabularyButtonStyle(color: .blue, filled: store.cards.isEmpty))
+                    .accessibilityIdentifier("import-photo")
+                    Button { editor = FlashcardDraft() } label: {
+                        Label("Вручную", systemImage: "plus")
+                    }
+                    .buttonStyle(VocabularyButtonStyle(color: Palette.accent, filled: false))
+                    .accessibilityLabel("Добавить выражение")
+                    .accessibilityIdentifier("add-flashcard")
+                    Button { showGenerator = true } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .buttonStyle(VocabularyButtonStyle(color: .purple, filled: false))
+                    .frame(width: 48)
+                    .accessibilityLabel("Создать с помощником")
+                    .accessibilityIdentifier("generate-flashcards")
+                }
+                .frame(minWidth: wide ? 330 : nil)
+                .lineLimit(1).minimumScaleFactor(0.78)
+                if !store.cards.isEmpty {
+                    Button { showStudy = true } label: {
+                        ViewThatFits(in: .horizontal) {
+                            HStack {
+                                Label("Практика", systemImage: "play.fill").fixedSize()
+                                Spacer(minLength: 10)
+                                Text("К повторению: \(store.dueCards.count)").font(.subheadline.bold()).fixedSize()
+                            }.padding(.horizontal, 10)
+                            Label("Практика", systemImage: "play.fill")
+                                .lineLimit(1).minimumScaleFactor(0.78)
+                        }
+                    }
+                    .buttonStyle(VocabularyButtonStyle())
+                    .accessibilityIdentifier("study-flashcards")
+                }
+            }
+            if !store.cards.isEmpty {
+                HStack(spacing: 12) {
+                    Picker("Раздел", selection: $section) {
+                        ForEach(StudyLibrarySection.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("study-library-section")
+                    Button { showTable.toggle() } label: {
+                        Label(showTable ? "Список" : "По кане", systemImage: showTable ? "list.bullet" : "tablecells")
+                            .font(.subheadline.bold()).padding(.horizontal, 12).frame(minHeight: 38)
+                            .background(Palette.accent.opacity(0.10), in: Capsule())
+                    }
+                    .accessibilityLabel(showTable ? "Список" : "Таблица по кане")
+                    .accessibilityIdentifier("toggle-kana-table")
+                }
             }
         }
-    }
-
-    private var compactHeader: some View {
-        HStack(spacing: 12) {
-            Text(reviewStatus)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-
-            Spacer(minLength: 0)
-
-            Button { showGenerator = true } label: {
-                Image(systemName: "sparkles")
-            }
-            .buttonStyle(.bordered)
-            .accessibilityLabel("Создать с помощником")
-            .accessibilityIdentifier("generate-flashcards")
-
-            Button { editor = FlashcardDraft() } label: {
-                Image(systemName: "plus")
-            }
-            .buttonStyle(.bordered)
-            .accessibilityLabel("Добавить выражение")
-            .accessibilityIdentifier("add-flashcard")
-
-            Button { showStudy = true } label: {
-                Image(systemName: "play.fill")
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(practiceCards.isEmpty)
-            .accessibilityLabel("Начать практику")
-            .accessibilityIdentifier("study-flashcards")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-
-    private var regularHeader: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Изучение").font(.title2.bold())
-                Text(reviewStatus)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button { showGenerator = true } label: {
-                Label("Создать с помощником", systemImage: "sparkles")
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("generate-flashcards")
-            Button { editor = FlashcardDraft() } label: {
-                Label("Добавить", systemImage: "plus")
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("add-flashcard")
-            Button { showStudy = true } label: {
-                Label("Практика", systemImage: "play.fill")
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(practiceCards.isEmpty)
-            .accessibilityIdentifier("study-flashcards")
-        }
-        .padding(20)
-    }
-
-    private var practiceFilter: PracticeFilter {
-        PracticeFilter(search: searchText, mistakesOnly: section == .mistakes)
-    }
-
-    private var practiceCards: [Flashcard] {
-        let eligible = store.practiceCards.filter { practiceFilter.includes($0) && practiceMode.canPractice($0, vocabulary: store.cards) }
-        let due = eligible.filter { $0.dueAt <= Date() }
-        return due.isEmpty ? eligible : due
-    }
-
-    private var reviewStatus: String {
-        if practiceCards.isEmpty, !store.cards.isEmpty {
-            return String(localized: "Нет подходящих карточек")
-        }
-        let dueCount = practiceCards.filter { $0.dueAt <= Date() }.count
-        return dueCount == 0 ? "На сегодня всё повторено" : "К повторению: \(dueCount)"
-    }
-
-    private var practiceModePicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("Режим практики", selection: $practiceMode) {
-                ForEach(FlashcardPracticeMode.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("study-practice-mode")
-            Text(practiceMode.instructions)
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 16).padding(.bottom, 10)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .frame(maxWidth: 920)
+        .padding(.horizontal, 18).padding(.vertical, 10)
     }
 
     private var searchResults: [Flashcard] {
@@ -269,8 +254,7 @@ struct FlashcardsView: View {
     @ViewBuilder private var libraryContent: some View {
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if searchResults.isEmpty {
-                ContentUnavailableView("Ничего не найдено", systemImage: "magnifyingglass", description: Text("Попробуйте другое слово, чтение или перевод."))
-                    .accessibilityIdentifier("flashcards-search-empty")
+                noResults
             } else {
                 cardRows(searchResults, title: "Найдено · \(searchResults.count)")
             }
@@ -281,116 +265,102 @@ struct FlashcardsView: View {
 
     @ViewBuilder private var sectionContent: some View {
         switch section {
-        case .today:
-            Group {
-                Section {
-                    Button { showStudy = true } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: practiceCards.isEmpty ? "checkmark.circle.fill" : "play.circle.fill")
-                                .font(.largeTitle)
-                                .foregroundStyle(Palette.accent)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(practiceCards.isEmpty ? reviewStatus : store.dueCards.isEmpty ? "Продолжить практику" : "Начать практику").font(.headline)
-                                Text(practiceCards.isEmpty ? practiceUnavailableHint : "Новые или все слова · свой диапазон · без лимита в 20 слов")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if !practiceCards.isEmpty { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
-                        }
-                        .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(practiceCards.isEmpty)
-                }
-                if !store.mistakeCards.isEmpty {
-                    cardRows(Array(store.mistakeCards.prefix(5)), title: "Требуют внимания")
-                }
-                if !recentCards.isEmpty {
-                    cardRows(recentCards, title: "Недавно добавлено")
-                }
-            }
         case .all:
             cardRows(store.cards.sorted { $0.createdAt > $1.createdAt }, title: "Все выражения · \(store.cards.count)")
         case .mistakes:
             if store.mistakeCards.isEmpty {
-                ContentUnavailableView("Ошибок пока нет", systemImage: "checkmark.seal", description: Text("Здесь появятся выражения, которые стоит повторить внимательнее."))
+                emptyMistakes
             } else {
                 cardRows(store.mistakeCards, title: "Требуют внимания · \(store.mistakeCards.count)")
             }
         }
     }
 
-    private var practiceUnavailableHint: LocalizedStringKey {
-        switch practiceMode {
-        case .cards, .quiz: "Добавьте слова с текстом и разными переводами или выберите режим карточек"
-        case .kana: "Добавьте к карточкам чтение хираганой или катаканой."
-        case .guided: "Добавьте чтение каной или карточки с разными переводами."
-        }
+    private var noResults: some View {
+        ContentUnavailableView("Ничего не найдено", systemImage: "magnifyingglass", description: Text("Попробуйте другое слово, чтение или перевод."))
+            .accessibilityIdentifier("flashcards-search-empty")
     }
 
-    @ViewBuilder private func cardRows(_ cards: [Flashcard], title: String) -> some View {
+    private var emptyMistakes: some View {
+        ContentUnavailableView("Ошибок пока нет", systemImage: "checkmark.seal", description: Text("Здесь появятся выражения, которые стоит повторить внимательнее."))
+    }
+
+    @ViewBuilder private func cardRows(_ cards: [Flashcard], title: LocalizedStringKey) -> some View {
         Section(title) {
             ForEach(cards) { card in
                 let visible = card.forDisplay(showsReading: StudyCompanion.shared.showsReading)
-                Button { editor = FlashcardDraft(card: card) } label: {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 64, japaneseSize: 20)
-                                .font(.title3.weight(.medium))
-                            if !visible.reading.isEmpty || visible.handwriting?.reading != nil {
-                                FlashcardFieldContent(text: visible.reading, drawing: visible.handwriting?.reading, maxHeight: 40, japaneseSize: 13)
-                                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Button { editor = FlashcardDraft(card: card) } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 64, japaneseSize: 20)
+                                    .font(.title3.weight(.medium))
+                                if !visible.reading.isEmpty || visible.handwriting?.reading != nil {
+                                    FlashcardFieldContent(text: visible.reading, drawing: visible.handwriting?.reading, maxHeight: 40, japaneseSize: 13)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if card.pronunciationAudio != nil {
+                                    Label("Живая запись", systemImage: "waveform")
+                                        .font(.caption2).foregroundStyle(Palette.accent)
+                                }
+                                if let sourcePath = card.sourcePath {
+                                    Label((sourcePath as NSString).lastPathComponent, systemImage: "doc.text")
+                                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }
                             }
-                            if card.pronunciationAudio != nil {
-                                Label("Живая запись", systemImage: "waveform")
-                                    .font(.caption2).foregroundStyle(Palette.accent)
+                            .frame(minWidth: 88, maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 5) {
+                                FlashcardFieldContent(text: visible.translation, drawing: visible.handwriting?.translation, maxHeight: 64)
+                                    .foregroundStyle(.primary)
+                                Text(dueText(card)).font(.caption).foregroundStyle(card.dueAt <= Date() ? Palette.accent : .secondary)
+                                if card.failedReviews > 0 {
+                                    Text("Ошибок: \(card.failedReviews)").font(.caption2).foregroundStyle(.orange)
+                                }
                             }
-                            if let sourcePath = card.sourcePath {
-                                Label((sourcePath as NSString).lastPathComponent, systemImage: "doc.text")
-                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            }
+                            Spacer(minLength: 0)
                         }
-                        .frame(minWidth: 130, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 5) {
-                            FlashcardFieldContent(text: visible.translation, drawing: visible.handwriting?.translation, maxHeight: 64)
-                                .foregroundStyle(.primary)
-                            Text(dueText(card)).font(.caption).foregroundStyle(card.dueAt <= Date() ? Palette.accent : .secondary)
-                            if card.failedReviews > 0 {
-                                Text("Ошибок: \(card.failedReviews)").font(.caption2).foregroundStyle(.orange)
-                            }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                        .padding(.leading, 14).padding(.vertical, 14)
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
-                    .padding(.vertical, 6)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("flashcard-row-\(card.id)")
+                    if !card.japanese.isEmpty {
+                        StrokeGuideButton(word: card.japanese, iconOnly: true)
+                            .background(Palette.accent.opacity(0.09), in: Circle())
+                            .padding(.trailing, 10)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("flashcard-row-\(card.id)")
+                .studyPanel(tint: card.hasMistakes ? .orange : Palette.accent, radius: 16)
+                .padding(.vertical, 5)
                 .swipeActions { Button("Удалить", role: .destructive) { cardToDelete = card } }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                     Button("Поделиться", systemImage: "square.and.arrow.up") { cardToShare = card }
                         .tint(Palette.accent)
                 }
-                .contextMenu {
-                    Button("Поделиться", systemImage: "square.and.arrow.up") { cardToShare = card }
-                    Button("Редактировать", systemImage: "pencil") { editor = FlashcardDraft(card: card) }
-                    if card.sourcePath != nil {
-                        Button("Открыть источник", systemImage: "arrow.up.right.square") { openSource(card) }
-                    }
-                    Button("Удалить", systemImage: "trash", role: .destructive) { cardToDelete = card }
-                }
+                .contextMenu { cardActions(card) }
+                .listRowSeparator(.hidden)
+                .listRowBackground(Palette.background)
+                .listRowInsets(EdgeInsets())
             }
         }
     }
 
-    private func dueText(_ card: Flashcard) -> String {
-        if card.dueAt <= Date() { return "Готова к повторению" }
-        return "Следующее повторение " + card.dueAt.formatted(date: .abbreviated, time: .omitted)
+    @ViewBuilder private func cardActions(_ card: Flashcard) -> some View {
+        Button("Поделиться", systemImage: "square.and.arrow.up") { cardToShare = card }
+        if !card.japanese.isEmpty {
+            Button("Порядок штрихов", systemImage: "pencil.and.scribble") { strokeCard = card }
+        }
+        Button("Редактировать", systemImage: "pencil") { editor = FlashcardDraft(card: card) }
+        if card.sourcePath != nil {
+            Button("Открыть источник", systemImage: "arrow.up.right.square") { openSource(card) }
+        }
+        Button("Удалить", systemImage: "trash", role: .destructive) { cardToDelete = card }
     }
 
-    private var recentCards: [Flashcard] {
-        Array(store.cards.filter { !$0.hasMistakes }.sorted { $0.createdAt > $1.createdAt }.prefix(5))
+    private func dueText(_ card: Flashcard) -> LocalizedStringKey {
+        if card.dueAt <= Date() { return "Готова к повторению" }
+        if card.dueAt == .distantFuture { return "Без срока" }
+        return "Следующее повторение \(card.dueAt.formatted(date: .abbreviated, time: .omitted))"
     }
 
     private func openSource(_ card: Flashcard) {
@@ -501,13 +471,14 @@ struct FlashcardEditorSheet: View {
                             Text("Без разлиновки").tag(PaperPattern.plain)
                         }
                         .accessibilityIdentifier("flashcard-paper-pattern")
+                        PencilOnlyToggle()
                     }
                 } footer: {
                     Text("После сохранения карточка сразу попадёт в общий пул изучения.")
                 }
                 Section("Словарная карточка") {
                     if handwritingInput {
-                        FlashcardHandwritingField(title: "Иероглиф или слово", identifier: "flashcard-ink-japanese", drawing: $editor.handwriting.japanese, tools: handwritingTools, pattern: handwritingPaper)
+                        FlashcardHandwritingField(title: "Слово", identifier: "flashcard-ink-japanese", drawing: $editor.handwriting.japanese, tools: handwritingTools, pattern: handwritingPaper)
                         FlashcardHandwritingField(title: "Транскрипция", identifier: "flashcard-ink-reading", drawing: $editor.handwriting.reading, tools: handwritingTools, pattern: handwritingPaper)
                         FlashcardHandwritingField(title: "Перевод", identifier: "flashcard-ink-translation", drawing: $editor.handwriting.translation, tools: handwritingTools, pattern: .lines)
                         Text("Пишите Apple Pencil или пальцем. Слово и перевод обязательны.")
@@ -576,7 +547,11 @@ struct FlashcardEditorSheet: View {
             .onDisappear { handwritingTools.hide() }
             .disabled(saving)
             .navigationTitle(editor.original == nil ? "Добавить в изучение" : "Редактировать")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    StrokeGuideButton(word: editor.japanese, iconOnly: true, beforeOpen: handwritingTools.hide)
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Отмена") { dismiss() }.disabled(saving)
                         .accessibilityIdentifier("cancel-flashcard-editor")
@@ -612,6 +587,7 @@ struct FlashcardEditorSheet: View {
             }
             .interactiveDismissDisabled(saving)
         }
+        .presentationSizing(.page)
     }
 
     private var currentAudioName: String? {

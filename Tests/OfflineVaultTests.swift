@@ -158,3 +158,64 @@ import Testing
         #expect(try await mirror.local.load(path).content == document)
     }
 }
+
+private final class EvictedCloudFiles: VaultCloudFileAccess, @unchecked Sendable {
+    private let lock = NSLock()
+    private var remaining: Set<String> = ["flashcards.json", "Lesson.md"]
+    func status(at url: URL) throws -> VaultFileSyncStatus {
+        lock.withLock {
+            remaining.contains(url.lastPathComponent) ? .init(.cloudOnly, isAvailableLocally: false) : .init(.synced)
+        }
+    }
+    func requestDownload(at url: URL) throws {
+        _ = lock.withLock { remaining.remove(url.lastPathComponent) }
+    }
+}
+
+extension OfflineVaultTests {
+    @Test func explicitCloudSwitchDownloadsStudyFilesAndPreservesLocalVault() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = WorkspaceModel(offlineBase: root.appendingPathComponent("Device"))
+        let local = root.appendingPathComponent("Local")
+        try await workspace.openVault(local, remember: false, iCloud: false)
+        let original = Flashcard(japanese: "猫", translation: "кот")
+        #expect(await workspace.flashcards.add(original))
+        let remote = VaultStore(root: root.appendingPathComponent("Cloud"))
+        try await remote.prepare()
+        let id = try await remote.identifier()
+        let word = Flashcard(japanese: "犬", translation: "собака")
+        let cards = remote.root.appendingPathComponent(".workspace/flashcards.json")
+        try JSONEncoder().encode([word]).write(to: cards)
+        try await remote.create("Lesson.md", kind: .markdown, text: "Lesson")
+        let access = EvictedCloudFiles()
+        try await workspace.openExistingCloudVault(at: remote.root, inventory: [cards], cloudFiles: access)
+        #expect(try await workspace.store?.identifier() == id)
+        #expect(workspace.flashcards.cards == [word])
+        #expect(workspace.isOffline("Lesson.md"))
+        #expect(try access.status(at: cards).isAvailableLocally)
+        #expect(try JSONDecoder().decode([Flashcard].self, from: Data(contentsOf: cards)) == [word])
+        try await workspace.openVault(local, remember: false, iCloud: false)
+        #expect(workspace.flashcards.cards == [original])
+        let more = Flashcard(japanese: "水", translation: "вода")
+        try JSONEncoder().encode([word, more]).write(to: cards, options: .atomic)
+        try await workspace.openExistingCloudVault(at: remote.root, inventory: [cards], cloudFiles: access)
+        #expect(workspace.flashcards.cards == [word, more])
+    }
+
+    @Test func explicitDownloadNeverSeedsEmptyCloudFolder() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = WorkspaceModel(offlineBase: root.appendingPathComponent("Device"))
+        try await workspace.openVault(root.appendingPathComponent("Local"), remember: false, iCloud: false)
+        let previous = workspace.root
+        let empty = root.appendingPathComponent("Empty")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        await #expect(throws: StudyError.self) {
+            try await workspace.openExistingCloudVault(at: empty, inventory: [])
+        }
+        #expect(workspace.root == previous)
+        #expect(!workspace.isUsingICloud)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: empty.path).isEmpty)
+    }
+}

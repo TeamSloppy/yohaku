@@ -24,6 +24,18 @@ final class HandwritingSearchUITests: XCTestCase {
         focus.tap()
         XCTAssertFalse(app.scrollViews["notebook-page-strip"].exists)
         XCTAssertFalse(app.buttons["prepare-canvas-study"].exists)
+        app.buttons["open-stroke-guide"].tap()
+        let search = app.textFields["stroke-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("黒猫")
+        let cat = app.buttons["stroke-symbol-猫"]
+        XCTAssertTrue(cat.waitForExistence(timeout: 5))
+        cat.tap()
+        XCTAssertTrue(app.staticTexts["stroke-number"].label.contains("из 11"))
+        app.buttons["close-stroke-guide"].tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["prepare-canvas-study"].exists)
         let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.36))
         start.press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.47)))
         let writing = XCTAttachment(screenshot: app.screenshot())

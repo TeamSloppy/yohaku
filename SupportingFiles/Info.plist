@@ -65,6 +65,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Снимок страницы для добавления японских слов в словарь.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Подключение к выбранному вами серверу языковой модели.</string>
 	<key>NSMicrophoneUsageDescription</key>

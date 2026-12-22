@@ -68,4 +68,49 @@ struct KanaTracingTests {
         session.advance()
         #expect(session.index == 5)
     }
+
+    @Test func offlineStrokeLibraryIncludesDictionaryWordsAndNormalizesKana() throws {
+        #expect(StrokeLibrary.symbols(in: " 猫、ﾈｺ 猫！") == ["猫", "ネ", "コ"])
+        #expect(StrokeLibrary.glyph("猫")?.strokes.count == 11)
+        #expect(StrokeLibrary.glyph("家")?.strokes.count == 10)
+        let reference = try KanaCatalog.load().first { $0.symbol == "あ" }
+        #expect(StrokeLibrary.glyph("あ")?.strokes == reference?.strokes)
+        #expect(StrokeLibrary.glyph("🙂") == nil)
+        #expect(StrokeLibrary.additional.count > 6000)
+        for key in StrokeLibrary.additional.keys {
+            let glyph = try #require(StrokeLibrary.glyph(key))
+            #expect(glyph.strokes.allSatisfy { KanaStrokeMatcher.length($0) > 0 })
+        }
+    }
+
+    @Test func undoRejectsOnlyTheLastAttemptAndReopensCompletedSign() throws {
+        let glyph = try #require(StrokeLibrary.glyph("あ"))
+        var session = KanaTracingSession(glyphs: [glyph])
+        session.submit(glyph.strokes[0])
+        session.submit([])
+        session.undo()
+        #expect(session.acceptedStrokes.count == 1)
+        #expect(session.feedback == nil)
+        for stroke in glyph.strokes.dropFirst() { session.submit(stroke) }
+        #expect(session.characterComplete)
+        session.undo()
+        #expect(!session.characterComplete)
+        #expect(session.acceptedStrokes.count == glyph.strokes.count - 1)
+        session.resetCharacter()
+        #expect(!session.canUndo)
+    }
+
+    @Test func inkHistoryRestoresClearAndDropsAbandonedRedo() {
+        var history = InkHistory()
+        let ink = Data([1, 2])
+        history.record(nil)
+        history.record(ink)
+        #expect(history.undo(nil) == ink)
+        #expect(history.undo(ink) == nil)
+        #expect(history.redo(nil) == ink)
+        history.record(ink)
+        #expect(history.next.isEmpty)
+        for _ in 0..<80 { history.record(ink) }
+        #expect(history.previous.count == 40)
+    }
 }

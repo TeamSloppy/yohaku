@@ -17,6 +17,7 @@ struct DocumentEditor: View {
     @State private var studyPreparationError: String?
     @State private var moving = false
     @State private var sourceMode = false
+    @State private var showingStrokes = false
     @State private var paperSettings = false
     @State private var cardKind: CardKind?
     @State private var photo: PhotosPickerItem?
@@ -94,6 +95,7 @@ struct DocumentEditor: View {
                 } catch { session.error = error.localizedDescription }
             }
         }
+        .sheet(isPresented: $showingStrokes) { StrokeGuide(word: "") }
         .sheet(isPresented: $paperSettings) {
             if let page { PaperSettings(session: session, pageID: page.id) }
         }
@@ -143,6 +145,11 @@ struct DocumentEditor: View {
                 Button { handle.undo() } label: { toolIcon("arrow.uturn.backward") }.accessibilityLabel("Отменить")
                 Button { handle.redo() } label: { toolIcon("arrow.uturn.forward") }.accessibilityLabel("Повторить")
                 Spacer(minLength: 0)
+                if focusWriting || UIDevice.current.userInterfaceIdiom != .phone {
+                    Button { showingStrokes = true } label: { toolIcon("pencil.and.scribble") }
+                        .accessibilityLabel("Порядок штрихов")
+                        .accessibilityIdentifier("open-stroke-guide")
+                }
                 if focusWriting {
                     if let page, let index = session.content.pages.firstIndex(where: { $0.id == page.id }) {
                         Text("\(index + 1) / \(session.content.pages.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -155,6 +162,9 @@ struct DocumentEditor: View {
                     Toggle("Рисовать пальцем", systemImage: "hand.draw", isOn: $drawWithFinger)
                         .accessibilityIdentifier("notebook-finger-input")
                     #endif
+                    if !focusWriting && UIDevice.current.userInterfaceIdiom == .phone {
+                        Button("Порядок штрихов", systemImage: "pencil.and.scribble") { showingStrokes = true }
+                    }
                     Button("Бумага", systemImage: "square.grid.3x3") { paperSettings = true }
                     Button("Объекты", systemImage: "square.on.circle") { moving.toggle(); selecting = false }
                     Button(session.content.kind == .infinity ? "К последней записи" : "К началу", systemImage: "scope") { handle.home() }
@@ -325,7 +335,7 @@ struct DocumentEditor: View {
                                   } else { workspace.ask(context) }
                               },
                               onOpenLink: { workspace.openLink($0, source: session.path) })
-                    .disabled(paperSettings || cardKind != nil || importImage || exported != nil || studyDraft != nil || markdownStudySource != nil || recognition != nil)
+                    .disabled(showingStrokes || paperSettings || cardKind != nil || importImage || exported != nil || studyDraft != nil || markdownStudySource != nil || recognition != nil)
                     .id(page.id)
                 if session.content.kind == .notebook && pageStripVisible && !focusWriting {
                     Divider()

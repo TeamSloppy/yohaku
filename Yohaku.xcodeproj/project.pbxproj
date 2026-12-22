@@ -17,6 +17,7 @@
 		1815363C67B6AA19E1ABA1F3 /* CanvasStudyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F19C5576289671AFA0F6274 /* CanvasStudyTests.swift */; };
 		1B0A871BFFEFF79F5347D5E2 /* DocumentRename.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDAFC1D913E9244E33B25F56 /* DocumentRename.swift */; };
 		1B9EC3250C64DA848424CA4E /* KanaTracingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C36A8ADED25C840A34131C5 /* KanaTracingView.swift */; };
+		1F1DE5F17DFEBA72EDA89133 /* StrokeLibrary.json in Resources */ = {isa = PBXBuildFile; fileRef = A7160D0EACFE4066F14AAD0F /* StrokeLibrary.json */; };
 		23444C79CEF36A371A8C0864 /* FlashcardsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAF384A30E0924DDD3921A3C /* FlashcardsView.swift */; };
 		23991DD6A34C270992150007 /* StudyMaterialStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDC11702DB01EB09D8B0DFE8 /* StudyMaterialStoreTests.swift */; };
 		2835C805B9011986DFFB759E /* StudyMaterialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69EC4658C57D6BCB13DCADEA /* StudyMaterialStore.swift */; };
@@ -34,8 +35,10 @@
 		47584B89204EE615F67F9230 /* OfflineVaultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4500AD27F68675F70B47C382 /* OfflineVaultTests.swift */; };
 		48F3ECB741486C70960A070E /* MarkdownEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AE9D9EA3EA1641C3C607021 /* MarkdownEditor.swift */; };
 		4B2781635A0BADEA6258814F /* NetworkProvidersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95CF97F7B1008528D4667D62 /* NetworkProvidersTests.swift */; };
+		4E7E835F9E1F026B070D71C5 /* PhotoVocabularyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DBC81BAFB3EF37BA2254CE8 /* PhotoVocabularyView.swift */; };
 		50A7C10C0D72F999E78E8A71 /* ApplePronunciationAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A5080D23CCD315AB8F85B71 /* ApplePronunciationAnalysis.swift */; };
 		5465FC4FEA71E3B9A82116E5 /* AgentPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E7D8B7EBD1A92AE02663765 /* AgentPanel.swift */; };
+		5900A9047B724F4FCA2EB369 /* KanaVocabularyTable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56B70E85BF6668A8010092D5 /* KanaVocabularyTable.swift */; };
 		5C17FD822B91164A3E28FEB5 /* StudyCanvas in Frameworks */ = {isa = PBXBuildFile; productRef = 64F1D8EB61D01E49B6D1C785 /* StudyCanvas */; };
 		6150958B5FD62BF697909967 /* CourseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 455D1270AB7500217CD91B8C /* CourseView.swift */; };
 		63B82B43E3262D7B5B990343 /* MarkdownEditingSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90F391B5ADBB7335ADB391EC /* MarkdownEditingSupport.swift */; };
@@ -45,10 +48,12 @@
 		6E738A91B893BF1555AD84F5 /* StudyCore in Frameworks */ = {isa = PBXBuildFile; productRef = BBE958ED9F4A1EF81A337AF4 /* StudyCore */; };
 		6FD704B1F726EB6967E00923 /* FlashcardStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43DED94E6EA45BC197973C77 /* FlashcardStore.swift */; };
 		7238D318AFCFF52D714C6B80 /* NetworkSettingsStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFAC6FF8C1AFB1D60CD591E7 /* NetworkSettingsStateTests.swift */; };
+		72B5D1EDB5C660B938C3A086 /* FlashcardStudySetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B120FD718C9835033D6EF63A /* FlashcardStudySetupView.swift */; };
 		72BE7FC44680AD6E7F1BF065 /* AppleTVWordExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD51998E396795FCE784A211 /* AppleTVWordExportTests.swift */; };
 		742E6F81E86BA691A5E1C7F7 /* KanaTracing.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB8CB70C850602475B878864 /* KanaTracing.swift */; };
 		7589D3FF713C67478144679B /* SloppyConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC6D878D37E5DAE721451AB2 /* SloppyConnectionTests.swift */; };
 		7923AD01CD16A5AA422BD2D0 /* FlashcardPracticeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176CBFE55AF3F3ADD7ED4994 /* FlashcardPracticeTests.swift */; };
+		7CDF8357BE906126E03FD9E9 /* StrokeGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06EC82220EF11D1B37B88607 /* StrokeGuide.swift */; };
 		7E82B987074768191D01A723 /* StudyCompanion.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3AF4D6DB2FC5C2EC20C3CC1 /* StudyCompanion.swift */; };
 		81D49C44D945F5C178E6B1FE /* StudyIntelligence in Frameworks */ = {isa = PBXBuildFile; productRef = A2104345F51FDAEFD096AA69 /* StudyIntelligence */; };
 		82C93EE8F46B0048B84BCDA9 /* KanaTracingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F49A1635E40770392F66F3F /* KanaTracingTests.swift */; };
@@ -162,6 +167,7 @@
 
 /* Begin PBXFileReference section */
 		029629BE1346DBC38804EFE7 /* ru */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		06EC82220EF11D1B37B88607 /* StrokeGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrokeGuide.swift; sourceTree = "<group>"; };
 		0A5080D23CCD315AB8F85B71 /* ApplePronunciationAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplePronunciationAnalysis.swift; sourceTree = "<group>"; };
 		0AE9D9EA3EA1641C3C607021 /* MarkdownEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEditor.swift; sourceTree = "<group>"; };
 		0C36A8ADED25C840A34131C5 /* KanaTracingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KanaTracingView.swift; sourceTree = "<group>"; };
@@ -200,6 +206,7 @@
 		53108C8453195B3809FF21C5 /* LearningStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LearningStore.swift; sourceTree = "<group>"; };
 		544974E060D877FFB6F2FF53 /* StudyFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyFlowTests.swift; sourceTree = "<group>"; };
 		54AF66200C7307DB752D1BA6 /* PracticeGenerationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeGenerationTests.swift; sourceTree = "<group>"; };
+		56B70E85BF6668A8010092D5 /* KanaVocabularyTable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KanaVocabularyTable.swift; sourceTree = "<group>"; };
 		5C90354115F0F8874363EBA9 /* FlashcardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashcardTests.swift; sourceTree = "<group>"; };
 		5D671F5585FDC864B912DA51 /* OfflineVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineVault.swift; sourceTree = "<group>"; };
 		5D8386CDC4DDABB56C2479F1 /* FlashcardPersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashcardPersistenceTests.swift; sourceTree = "<group>"; };
@@ -239,6 +246,7 @@
 		98A9400CCE28B4BB2B41B2EE /* CourseContentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CourseContentTests.swift; sourceTree = "<group>"; };
 		99555B3DE6D8188FF0D1D8EF /* StudyIntelligence */ = {isa = PBXFileReference; lastKnownFileType = folder; name = StudyIntelligence; path = Packages/StudyIntelligence; sourceTree = SOURCE_ROOT; };
 		9A8734F420C9CA7C5BF9E682 /* ExtraPracticeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtraPracticeView.swift; sourceTree = "<group>"; };
+		9DBC81BAFB3EF37BA2254CE8 /* PhotoVocabularyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoVocabularyView.swift; sourceTree = "<group>"; };
 		9EFF8518A2292DB618AEAFBA /* WorkspaceModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceModel.swift; sourceTree = "<group>"; };
 		9F49A1635E40770392F66F3F /* KanaTracingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KanaTracingTests.swift; sourceTree = "<group>"; };
 		A0B7538C8C4D7B7C7BCE2C92 /* StudyMaterialPersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyMaterialPersistenceTests.swift; sourceTree = "<group>"; };
@@ -246,8 +254,10 @@
 		A50120726506BC3668EED89E /* StudyWidgetData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyWidgetData.swift; sourceTree = "<group>"; };
 		A54DC9247ED3CE40E67FFAA6 /* StudyCompanionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyCompanionTests.swift; sourceTree = "<group>"; };
 		A6CBB703E3D234D7730CBD12 /* ModelHubView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelHubView.swift; sourceTree = "<group>"; };
+		A7160D0EACFE4066F14AAD0F /* StrokeLibrary.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = StrokeLibrary.json; sourceTree = "<group>"; };
 		ACF97EC51A1C43218367ABC5 /* StudyFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyFeedback.swift; sourceTree = "<group>"; };
 		AF4D81A04A40BD10EFF4925E /* AgentPanelUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPanelUITests.swift; sourceTree = "<group>"; };
+		B120FD718C9835033D6EF63A /* FlashcardStudySetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashcardStudySetupView.swift; sourceTree = "<group>"; };
 		B17B1C7331F9D73B5E1214CF /* StudyMaterialState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyMaterialState.swift; sourceTree = "<group>"; };
 		B441661648492827A8B97D0A /* ru */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/Localizable.strings; sourceTree = "<group>"; };
 		B6D1114A1D265BEDA6D0EC21 /* FlashcardHandwriting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashcardHandwriting.swift; sourceTree = "<group>"; };
@@ -336,12 +346,14 @@
 				B874245D9BA122F0C6990795 /* FlashcardPractice.swift */,
 				38CCA7B3A7015D236E359D8D /* FlashcardSharing.swift */,
 				43DED94E6EA45BC197973C77 /* FlashcardStore.swift */,
+				B120FD718C9835033D6EF63A /* FlashcardStudySetupView.swift */,
 				127256501FDE976C2912E536 /* FlashcardStudyView.swift */,
 				DAF384A30E0924DDD3921A3C /* FlashcardsView.swift */,
 				CF55C311F7B9529B9B80DE95 /* HandwritingRecognitionView.swift */,
 				8FF40381BE9256BAE14F9291 /* KanaTemplates.json */,
 				EB8CB70C850602475B878864 /* KanaTracing.swift */,
 				0C36A8ADED25C840A34131C5 /* KanaTracingView.swift */,
+				56B70E85BF6668A8010092D5 /* KanaVocabularyTable.swift */,
 				10CBD15B2E40594CC6DD6710 /* LearningSession.swift */,
 				53108C8453195B3809FF21C5 /* LearningStore.swift */,
 				90F391B5ADBB7335ADB391EC /* MarkdownEditingSupport.swift */,
@@ -352,11 +364,14 @@
 				8861E1E01A85A3C747727A23 /* NetworkModelSettingsView.swift */,
 				314B1A5438F3EA90BFC6A20D /* OfflineReadinessView.swift */,
 				5D671F5585FDC864B912DA51 /* OfflineVault.swift */,
+				9DBC81BAFB3EF37BA2254CE8 /* PhotoVocabularyView.swift */,
 				695D274BB9FF19ACD6BC56A7 /* PhrasePractice.swift */,
 				7BCCD440B736F970D022E948 /* PracticeGeneration.swift */,
 				82CE14C4E6DED1318900ECD7 /* PronunciationAudio.swift */,
 				F7DEA303440E3F9BF42C4758 /* PronunciationPractice.swift */,
 				4A4C2CA452694A61FE197229 /* PronunciationServices.swift */,
+				06EC82220EF11D1B37B88607 /* StrokeGuide.swift */,
+				A7160D0EACFE4066F14AAD0F /* StrokeLibrary.json */,
 				E3AF4D6DB2FC5C2EC20C3CC1 /* StudyCompanion.swift */,
 				ACF97EC51A1C43218367ABC5 /* StudyFeedback.swift */,
 				5256A40F074BC29AF3EE74D5 /* StudyFileWriter.swift */,
@@ -634,6 +649,7 @@
 				DECA87DBFA874C01569CDC48 /* InfoPlist.strings in Resources */,
 				40E5737B93F893EF085EC4F8 /* KanaTemplates.json in Resources */,
 				D6FFDD3D7FD352779DCBE43E /* Localizable.strings in Resources */,
+				1F1DE5F17DFEBA72EDA89133 /* StrokeLibrary.json in Resources */,
 				389F4F6A61A73395658FF94E /* study-completion.wav in Resources */,
 				4292E2488E5154E34515F3B8 /* study-correct.wav in Resources */,
 			);
@@ -677,11 +693,13 @@
 				B3482BF041D21D2A7847F28C /* FlashcardPractice.swift in Sources */,
 				F1952ABD14DFF18BF8FF29B6 /* FlashcardSharing.swift in Sources */,
 				6FD704B1F726EB6967E00923 /* FlashcardStore.swift in Sources */,
+				72B5D1EDB5C660B938C3A086 /* FlashcardStudySetupView.swift in Sources */,
 				8B2E51F0D543F07BDD2810E3 /* FlashcardStudyView.swift in Sources */,
 				23444C79CEF36A371A8C0864 /* FlashcardsView.swift in Sources */,
 				B034BBA270E9222EBC056164 /* HandwritingRecognitionView.swift in Sources */,
 				742E6F81E86BA691A5E1C7F7 /* KanaTracing.swift in Sources */,
 				1B9EC3250C64DA848424CA4E /* KanaTracingView.swift in Sources */,
+				5900A9047B724F4FCA2EB369 /* KanaVocabularyTable.swift in Sources */,
 				AEC39669CA089F5956AD84EA /* LearningSession.swift in Sources */,
 				D9B861C8BA5F9BF8C08012A4 /* LearningStore.swift in Sources */,
 				63B82B43E3262D7B5B990343 /* MarkdownEditingSupport.swift in Sources */,
@@ -692,11 +710,13 @@
 				D3AED26EA16AC536341D71A9 /* NetworkModelSettingsView.swift in Sources */,
 				09273033DBBBC996B6633C99 /* OfflineReadinessView.swift in Sources */,
 				104699E2202700852327A595 /* OfflineVault.swift in Sources */,
+				4E7E835F9E1F026B070D71C5 /* PhotoVocabularyView.swift in Sources */,
 				B8D69A132B128260EC8A4707 /* PhrasePractice.swift in Sources */,
 				A9FAC55C5B92F9AE729FA8AC /* PracticeGeneration.swift in Sources */,
 				13D7DA4B259B7FF525AA3F6A /* PronunciationAudio.swift in Sources */,
 				2E84173979B3E36DCB681171 /* PronunciationPractice.swift in Sources */,
 				A3D06CB21A565D886A8476D5 /* PronunciationServices.swift in Sources */,
+				7CDF8357BE906126E03FD9E9 /* StrokeGuide.swift in Sources */,
 				7E82B987074768191D01A723 /* StudyCompanion.swift in Sources */,
 				11F4481912470895A0C3B77C /* StudyFeedback.swift in Sources */,
 				9B0C6ED3ECFADA3C3203C10C /* StudyFileWriter.swift in Sources */,

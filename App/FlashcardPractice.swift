@@ -6,18 +6,44 @@ enum FlashcardPracticeMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .cards: String(localized: "Карточки")
-        case .quiz: "Quiz"
+        case .quiz: String(localized: "Тест")
         case .kana: String(localized: "Кана")
-        case .guided: String(localized: "Тренировка")
+        case .guided: String(localized: "Микс")
         }
     }
 
     var instructions: String {
         switch self {
-        case .cards: String(localized: "Выберите слова и диапазон, полистайте карточки и проверьте себя без подсказок.")
-        case .quiz: String(localized: "Выберите перевод. Для quiz нужны слова с текстом и хотя бы два разных перевода.")
-        case .kana: String(localized: "Введите ответ хираганой или катаканой по написанию слова или его переводу.")
-        case .guided: String(localized: "Выбирайте перевод, вводите чтение и собирайте слова из знаков каны.")
+        case .cards: String(localized: "Вспомни значение")
+        case .quiz: String(localized: "Выбери перевод")
+        case .kana: String(localized: "Напиши чтение")
+        case .guided: String(localized: "Чередуй задания")
+        }
+    }
+
+    // Build the set of possible answers once for the whole picker.
+    func eligibleCards(_ cards: [Flashcard], vocabulary: [Flashcard]) -> [Flashcard] {
+        guard self == .quiz || self == .guided else {
+            return cards.filter { canPractice($0, vocabulary: vocabulary) }
+        }
+        var translations = Set<String>()
+        var byWord = [String: Set<String>]()
+        for item in vocabulary {
+            let word = FlashcardAnswer.normalized(item.japanese)
+            let answer = FlashcardAnswer.normalized(item.translation)
+            guard !word.isEmpty, !answer.isEmpty else { continue }
+            translations.insert(answer)
+            byWord[word, default: []].insert(answer)
+        }
+        return cards.filter { card in
+            if self == .guided && FlashcardKanaQuestion(card: card) != nil { return true }
+            if card.phrasePractice?.question(for: card) != nil { return true }
+            let word = FlashcardAnswer.normalized(card.japanese)
+            let answer = FlashcardAnswer.normalized(card.translation)
+            guard !word.isEmpty, !answer.isEmpty else { return false }
+            let known = byWord[word] ?? []
+            let extra = translations.contains(answer) && !known.contains(answer) ? 1 : 0
+            return translations.count > known.count + extra
         }
     }
 
@@ -32,13 +58,14 @@ enum FlashcardPracticeMode: String, CaseIterable, Identifiable {
 }
 
 enum FlashcardStudyScope: String, CaseIterable, Identifiable {
-    case new, all, due
+    case new, all, due, mistakes
     var id: String { rawValue }
     var title: String {
         switch self {
         case .new: String(localized: "Только новые")
         case .all: String(localized: "Все слова")
         case .due: String(localized: "К повторению")
+        case .mistakes: String(localized: "Ошибки")
         }
     }
 }
@@ -90,6 +117,7 @@ struct FlashcardStudySelection {
             case .new: $0.reviewCount == 0
             case .all: true
             case .due: $0.dueAt <= now
+            case .mistakes: $0.hasMistakes
             }
         }.sorted {
             if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }

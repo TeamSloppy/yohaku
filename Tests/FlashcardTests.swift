@@ -274,3 +274,59 @@ struct FlashcardGenerationTests {
         #expect(try FlashcardGenerationParser.parse(response, limit: 10).isEmpty)
     }
 }
+
+struct PhotoVocabularyTests {
+    @Test func batchesPreserveAllLinesAndRejectOversizedInput() throws {
+        let lines = (1...37).map { "猫 \($0)" }
+        for provider in [ModelConfiguration.Provider.apple, .local, .network] {
+            var config = ModelConfiguration()
+            config.provider = provider
+            let batches = try PhotoVocabulary.batches(lines.joined(separator: "\n"), configuration: config)
+            #expect(batches.count > 1)
+            #expect(batches.joined(separator: "\n") == lines.joined(separator: "\n"))
+            #expect(throws: (any Error).self) {
+                try PhotoVocabulary.batches(String(repeating: "あ", count: 5000), configuration: config)
+            }
+        }
+    }
+
+    @Test func modelOutputMustContainTermsFromOneOCRLine() throws {
+        let response = """
+        {"words":[
+          {"japanese":" 猫 ","reading":"ねこ","translation":" кот "},
+          {"japanese":"犬","reading":"いぬ","translation":"собака"},
+          {"japanese":"猫鳥","reading":"","translation":"ошибка"},
+          {"japanese":"鳥","reading":"","translation":" "},
+          {"japanese":"Menu","reading":"","translation":"меню"}
+        ]}
+        """
+        let words = try PhotoVocabulary.parse(response, source: "Menu\n猫\n鳥")
+        #expect(words == [GeneratedFlashcard(japanese: "猫", reading: "ねこ", translation: "кот")])
+        #expect(throws: (any Error).self) { try PhotoVocabulary.parse("invalid", source: "猫") }
+    }
+
+    @Test func reviewExcludesEmptyUncheckedAndRepeatedPairs() {
+        let cat = PhotoWordDraft(word: .init(japanese: "猫", translation: " Кот "))
+        let dog = PhotoWordDraft(word: .init(japanese: " 犬 ", reading: "いぬ", translation: "собака"))
+        let omitted = PhotoWordDraft(word: .init(japanese: "鳥", translation: "птица"), selected: false)
+        let empty = PhotoWordDraft(word: .init(japanese: "牛", translation: " "))
+        let result = PhotoWordDraft.additions([cat, dog, dog, omitted, empty], existing: [.init(japanese: "猫", translation: "кот")])
+        #expect(result.map(\.id) == [dog.id])
+        #expect(result.first?.japanese == "犬")
+        #expect(result.first?.reading == "いぬ")
+    }
+
+    @MainActor @Test func readsJapaneseScreenshot() async throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 240)).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 600, height: 240))
+            ("日本語" as NSString).draw(at: CGPoint(x: 60, y: 50), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 90), .foregroundColor: UIColor.black
+            ])
+        }
+        let bytes = try #require(image.pngData())
+        let png = try await PhotoRecognition.thumbnail(bytes)
+        let result = try await PhotoRecognition.read(png)
+        #expect(result.filter { !$0.isWhitespace }.contains("日本語"))
+    }
+}

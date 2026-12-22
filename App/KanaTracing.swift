@@ -127,6 +127,16 @@ struct KanaTracingSession {
         } else { rejectedStroke = points }
     }
 
+    var canUndo: Bool { feedback != nil || !acceptedStrokes.isEmpty }
+
+    mutating func undo() {
+        if feedback == nil || feedback == .accepted {
+            _ = acceptedStrokes.popLast()
+        }
+        rejectedStroke = []
+        feedback = nil
+    }
+
     mutating func resetCharacter() {
         acceptedStrokes = []
         rejectedStroke = []

@@ -57,12 +57,16 @@ struct CourseSessionView: View {
             if task.glyph == nil { StudyReadingHint(card: step.card).id(step.id) }
             else { Text(step.card.reading).font(.title) }
             Text(step.card.translation)
+            if !checkpoint { StrokeGuideButton(word: step.card.japanese, glyph: task.glyph) }
             Text(task.glyph == nil ? "Прочитайте слово и запомните значение." : "Посмотрите на форму. Далее — обводка, затем письмо по памяти.")
             Button("Продолжить") { submit(step, .remembered) }.buttonStyle(.borderedProminent).accessibilityIdentifier("course-next")
         case .trace, .recall:
             if let glyph = task.glyph {
                 Text(task.phase == .trace ? "Обведите знак" : "Напишите по памяти").font(.headline)
-                Text(step.card.reading).font(.largeTitle).accessibilityIdentifier("course-writing-reading")
+                HStack {
+                    Text(step.card.reading).font(.largeTitle).accessibilityIdentifier("course-writing-reading")
+                    if !checkpoint && task.phase == .trace { StrokeGuideButton(glyph: glyph) }
+                }
                 if !step.card.note.isEmpty { Text(step.card.note).font(.caption) }
                 KanaTracingBoard(glyph: glyph, accepted: accepted, rejected: rejected, resetID: resetID,
                     showsGuide: task.phase == .trace, spokenReading: step.card.reading) { points in
@@ -76,6 +80,7 @@ struct CourseSessionView: View {
                     }
                     feedback = checkpoint && result != .accepted ? "Штрих не принят. Можно закончить попытку или пропустить." : result.message
                 }.frame(maxWidth: 400).frame(height: 320)
+                PencilOnlyToggle()
                 Text(feedback ?? "Пишите пальцем или Apple Pencil").accessibilityIdentifier("course-writing-feedback")
                 Button("Готово") { submit(step, checkpoint && writingFailed ? .forgot : .remembered) }
                     .buttonStyle(.borderedProminent).disabled(accepted.count != glyph.strokes.count).accessibilityIdentifier("course-writing-next")

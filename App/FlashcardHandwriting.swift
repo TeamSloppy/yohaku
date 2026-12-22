@@ -86,38 +86,115 @@ private let handwritingSize = CGSize(width: 600, height: 240)
     }
 }
 
+/// Keep edits local to the field, including clearing a previously saved drawing.
+struct InkHistory {
+    private(set) var previous: [Data?] = []
+    private(set) var next: [Data?] = []
+
+    mutating func record(_ value: Data?) {
+        next.removeAll()
+        previous.append(value)
+        while previous.count > 40 || (previous.count > 1 && previous.reduce(0, { $0 + ($1?.count ?? 0) }) > 8_000_000) {
+            previous.removeFirst()
+        }
+    }
+
+    mutating func undo(_ current: Data?) -> Data? {
+        guard let value = previous.popLast() else { return current }
+        next.append(current)
+        return value
+    }
+
+    mutating func redo(_ current: Data?) -> Data? {
+        guard let value = next.popLast() else { return current }
+        previous.append(current)
+        return value
+    }
+}
+
 struct FlashcardHandwritingField: View {
     let title: String
     let identifier: String
     @Binding var drawing: Data?
     let tools: FlashcardDrawingTools
     var pattern: PaperPattern = .japanese
+    @State private var history = InkHistory()
+    @State private var zoomed = false
+    @State private var position = 0.0
+    @AppStorage("practice-pencil-only") private var pencilOnly = false
+
+    private var ink: Binding<Data?> {
+        Binding(get: { drawing }, set: { value in
+            guard drawing != value else { return }
+            history.record(drawing)
+            drawing = value
+        })
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title).font(.subheadline.weight(.semibold))
-                Spacer()
-                Button { tools.toggle(for: identifier) } label: {
-                    Image(systemName: "pencil.tip.crop.circle")
-                        .foregroundStyle(tools.activeIdentifier == identifier ? Palette.accent : .secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Text(title).font(.subheadline.bold()).fixedSize()
+                    Spacer(minLength: 0)
+                    actions
                 }
-                .accessibilityLabel("Инструменты: \(title)")
-                .accessibilityIdentifier("\(identifier)-tools")
-                Button { drawing = nil } label: { Image(systemName: "trash") }
-                    .disabled(drawing == nil)
-                    .accessibilityLabel("Очистить: \(title)")
-                    .accessibilityIdentifier("\(identifier)-clear")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.bold())
+                    actions
+                }
             }
-            .buttonStyle(.borderless)
 
-            HandwritingCanvas(drawing: $drawing, tools: tools, identifier: identifier, title: title)
-                .aspectRatio(handwritingSize.width / handwritingSize.height, contentMode: .fit)
-                .background { HandwritingPaper(pattern: pattern).allowsHitTesting(false) }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.gray.opacity(0.2)) }
+            let zoom: CGFloat = zoomed ? 2 : 1
+            HandwritingCanvas(drawing: ink, tools: tools, identifier: identifier, title: title,
+                              pencilOnly: pencilOnly, position: position)
+                .aspectRatio(handwritingSize.width / handwritingSize.height / zoom, contentMode: .fit)
+                .background {
+                    GeometryReader { proxy in
+                        HandwritingPaper(pattern: pattern)
+                            .frame(width: proxy.size.width * zoom, height: proxy.size.height)
+                            .offset(x: -proxy.size.width * (zoom - 1) * position)
+                    }.allowsHitTesting(false)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.accent.opacity(0.26)) }
+            if zoomed {
+                HStack {
+                    Button("Влево", systemImage: "chevron.left") { position = max(0, position - 0.4) }
+                    Slider(value: $position).accessibilityLabel("Положение листа")
+                    Button("Вправо", systemImage: "chevron.right") { position = min(1, position + 0.4) }
+                }.labelStyle(.iconOnly).buttonStyle(.borderless).tint(Palette.accent)
+            }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 0) {
+            Button { drawing = history.undo(drawing) } label: { icon("arrow.uturn.backward") }
+                .disabled(history.previous.isEmpty).accessibilityLabel("Отменить")
+                .accessibilityIdentifier("\(identifier)-undo")
+            Button { drawing = history.redo(drawing) } label: { icon("arrow.uturn.forward") }
+                .disabled(history.next.isEmpty).accessibilityLabel("Повторить")
+                .accessibilityIdentifier("\(identifier)-redo")
+            Button { zoomed.toggle() } label: { icon(zoomed ? "minus.magnifyingglass" : "plus.magnifyingglass") }
+                .accessibilityLabel(zoomed ? "Уменьшить" : "Увеличить")
+                .accessibilityIdentifier("\(identifier)-zoom")
+            Button { tools.toggle(for: identifier) } label: {
+                icon("pencil.tip.crop.circle")
+                    .background(tools.activeIdentifier == identifier ? Palette.accent.opacity(0.14) : .clear, in: Circle())
+            }
+            .accessibilityLabel("Инструменты: \(title)")
+            .accessibilityIdentifier("\(identifier)-tools")
+            Button { ink.wrappedValue = nil } label: { icon("trash") }
+                .disabled(drawing == nil)
+                .accessibilityLabel("Очистить: \(title)")
+                .accessibilityIdentifier("\(identifier)-clear")
+        }.buttonStyle(.borderless).tint(Palette.accent)
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name).frame(width: 44, height: 44).contentShape(Rectangle())
     }
 }
 
@@ -158,13 +235,14 @@ private struct HandwritingCanvas: UIViewRepresentable {
     let tools: FlashcardDrawingTools
     let identifier: String
     let title: String
+    let pencilOnly: Bool
+    let position: CGFloat
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> FixedHandwritingCanvas {
         let canvas = FixedHandwritingCanvas()
         canvas.delegate = context.coordinator
-        canvas.drawingPolicy = .anyInput
         canvas.overrideUserInterfaceStyle = .light
         canvas.backgroundColor = .clear
         canvas.isOpaque = false
@@ -187,7 +265,9 @@ private struct HandwritingCanvas: UIViewRepresentable {
         canvas.delegate = nil
     }
 
-    private func configure(_ canvas: PKCanvasView, context: Context) {
+    private func configure(_ canvas: FixedHandwritingCanvas, context: Context) {
+        canvas.drawingPolicy = pencilOnly && UIDevice.current.userInterfaceIdiom == .pad ? .pencilOnly : .anyInput
+        if canvas.position != position { canvas.position = position; canvas.setNeedsLayout() }
         guard context.coordinator.lastData != drawing else { return }
         context.coordinator.lastData = drawing
         context.coordinator.updating = true
@@ -217,15 +297,18 @@ private struct HandwritingCanvas: UIViewRepresentable {
 }
 
 private final class FixedHandwritingCanvas: PKCanvasView {
+    var position: CGFloat = 0
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let scale = min(bounds.width / handwritingSize.width, bounds.height / handwritingSize.height)
+        let scale = bounds.height / handwritingSize.height
         minimumZoomScale = scale
         maximumZoomScale = scale
         if abs(zoomScale - scale) > 0.001 { zoomScale = scale }
         contentSize = CGSize(width: handwritingSize.width * scale, height: handwritingSize.height * scale)
-        contentOffset = .zero
+        let offset = max(0, contentSize.width - bounds.width) * position
+        if abs(contentOffset.x - offset) > 0.01 { contentOffset = CGPoint(x: offset, y: 0) }
     }
 }
 
@@ -274,5 +357,66 @@ struct FlashcardFieldContent: View {
             previews.setObject(image, forKey: data as NSData, cost: cg.bytesPerRow * cg.height + data.count)
         }
         return image
+    }
+}
+
+/// Only the currently visible answer is submitted. Switching input preserves
+/// the other draft until this exercise ends.
+struct PracticeInput {
+    var writesByHand = false
+    var typedDraft = ""
+    var inkDraft: Data?
+}
+
+struct PracticeAnswerInput<Keyboard: View>: View {
+    let identifier: String
+    let requiresInk: Bool
+    let tools: FlashcardDrawingTools
+    @Binding var input: PracticeInput
+    @Binding var response: String
+    @Binding var drawing: Data?
+    @ViewBuilder var keyboard: () -> Keyboard
+
+    var body: some View {
+        if requiresInk || input.writesByHand {
+            FlashcardHandwritingField(title: "Напишите по памяти", identifier: identifier, drawing: $drawing, tools: tools)
+            HStack {
+                PencilOnlyToggle()
+                if !requiresInk {
+                    Spacer()
+                    Button("Клавиатура", systemImage: "keyboard") {
+                        tools.hide()
+                        input.inkDraft = drawing
+                        drawing = nil
+                        response = input.typedDraft
+                        input.writesByHand = false
+                    }.accessibilityIdentifier("answer-keyboard")
+                }
+            }.font(.subheadline)
+        } else {
+            HStack {
+                keyboard()
+                Button {
+                    input.typedDraft = response
+                    response = ""
+                    drawing = input.inkDraft
+                    input.writesByHand = true
+                } label: {
+                    Image(systemName: "pencil.tip").frame(width: 44, height: 44)
+                        .background(Palette.accent.opacity(0.12), in: Circle())
+                }.accessibilityLabel("От руки").accessibilityIdentifier("answer-by-hand")
+            }
+        }
+    }
+}
+
+struct PencilOnlyToggle: View {
+    @AppStorage("practice-pencil-only") private var pencilOnly = false
+
+    var body: some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            Toggle("Только Apple Pencil", systemImage: "applepencil", isOn: $pencilOnly)
+                .accessibilityIdentifier("practice-pencil-only")
+        }
     }
 }

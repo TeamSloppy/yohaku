@@ -7,6 +7,7 @@ struct KanaTracingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var catalog: [KanaGlyph] = []
     @State private var row = 0
+    @AppStorage("practice-pencil-only") private var pencilOnly = false
     @State private var session = KanaTracingSession(glyphs: [])
     @State private var loadError = false
     @State private var resetID = UUID()
@@ -31,17 +32,27 @@ struct KanaTracingView: View {
                             .frame(width: side, height: side)
                             .clipShape(RoundedRectangle(cornerRadius: 24))
                             .overlay(RoundedRectangle(cornerRadius: 24).stroke(.secondary.opacity(0.18)))
-                            Text(glyph.reading)
-                                .font(.largeTitle.weight(.medium))
-                                .accessibilityLabel("Звучание: \(glyph.reading)")
-                                .accessibilityIdentifier("kana-reading")
+                            HStack(spacing: 14) {
+                                Text(glyph.reading)
+                                    .font(.largeTitle.weight(.medium))
+                                    .accessibilityLabel("Звучание: \(glyph.reading)")
+                                    .accessibilityIdentifier("kana-reading")
+                                StrokeGuideButton(glyph: glyph)
+                            }
                             feedback
-                            HStack(spacing: 16) {
+                            HStack(spacing: 8) {
+                                Button("Отменить", systemImage: "arrow.uturn.backward") {
+                                    session.undo()
+                                    resetID = UUID()
+                                }
+                                .labelStyle(.iconOnly).buttonStyle(.bordered)
+                                .disabled(!session.canUndo)
+                                .accessibilityIdentifier("kana-undo")
                                 Button("Заново", systemImage: "arrow.counterclockwise") {
                                     session.resetCharacter()
                                     resetID = UUID()
                                 }
-                                .buttonStyle(.bordered)
+                                .labelStyle(.iconOnly).buttonStyle(.bordered)
                                 .accessibilityIdentifier("kana-reset")
                                 Button(session.index == session.glyphs.count - 1 ? "Завершить" : "Следующий знак",
                                        systemImage: "arrow.right") {
@@ -78,6 +89,7 @@ struct KanaTracingView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        PencilOnlyToggle()
                         Picker("Ряд", selection: $row) {
                             ForEach(0..<10) { index in
                                 Text(catalog.filter { $0.alphabet == alphabet && $0.row == index }
@@ -119,7 +131,7 @@ struct KanaTracingView: View {
 
     private var feedback: some View {
         Text(session.characterComplete ? "Верно! Знак обведён." :
-                session.feedback?.message ?? "Пишите пальцем или Apple Pencil")
+                session.feedback?.message ?? (pencilOnly && UIDevice.current.userInterfaceIdiom == .pad ? "Только Apple Pencil" : "Пишите пальцем или Apple Pencil"))
             .font(.subheadline)
             .foregroundStyle(session.feedback == nil ? Color.secondary :
                                 session.feedback == .accepted ? Palette.accent : Color.orange)
@@ -142,12 +154,14 @@ struct KanaTracingBoard: UIViewRepresentable {
     var showsGuide = true
     var spokenReading: String?
     var onStroke: ([KanaPoint]) -> Void
+    @AppStorage("practice-pencil-only") var pencilOnly = false
 
     func makeUIView(context: Context) -> KanaInkView { KanaInkView() }
     func updateUIView(_ view: KanaInkView, context: Context) {
         if view.glyph?.id != glyph.id || view.resetID != resetID {
             view.cancelStroke()
         }
+        view.pencilOnly = pencilOnly && UIDevice.current.userInterfaceIdiom == .pad
         view.showsGuide = showsGuide
         view.glyph = glyph
         view.accepted = accepted
@@ -171,6 +185,14 @@ final class KanaInkView: UIView {
     var rejected: [KanaPoint] = []
     var resetID: UUID?
     var onStroke: (([KanaPoint]) -> Void)?
+    private let drawingGesture = KanaDrawingGesture()
+    var pencilOnly = false {
+        didSet {
+            guard oldValue != pencilOnly else { return }
+            cancelStroke()
+            drawingGesture.allowedTouchTypes = pencilOnly ? [NSNumber(value: UITouch.TouchType.pencil.rawValue)] : []
+        }
+    }
     private var activeTouch: UITouch?
     private var ink: [KanaPoint] = []
 
@@ -183,7 +205,6 @@ final class KanaInkView: UIView {
         accessibilityTraits = [.allowsDirectInteraction]
         // Claim touches immediately inside the board, before the surrounding
         // ScrollView can turn a vertical pen stroke into a scroll gesture.
-        let drawingGesture = KanaDrawingGesture()
         drawingGesture.cancelsTouchesInView = false
         drawingGesture.delaysTouchesBegan = false
         drawingGesture.delaysTouchesEnded = false
@@ -199,7 +220,7 @@ final class KanaInkView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard activeTouch == nil, let glyph, accepted.count < glyph.strokes.count,
-              let touch = touches.first(where: { $0.type == .pencil }) ?? touches.first else { return }
+              let touch = touches.first(where: { $0.type == .pencil }) ?? (pencilOnly ? nil : touches.first) else { return }
         activeTouch = touch
         rejected = []
         ink = [normalized(touch.location(in: self))]
@@ -245,31 +266,34 @@ final class KanaInkView: UIView {
         grid.stroke()
         let accent = UIColor(Palette.accent)
         if showsGuide {
-        for stroke in glyph.strokes { draw(stroke, color: .label.withAlphaComponent(0.10), width: side * 0.032) }
-        if accepted.count < glyph.strokes.count {
-            let expected = glyph.strokes[accepted.count]
-            draw(expected, color: accent.withAlphaComponent(0.25), width: side * 0.034)
-            if let start = expected.first {
-                let location = scaled(start)
-                accent.setFill()
-                UIBezierPath(ovalIn: CGRect(x: location.x - 6, y: location.y - 6, width: 12, height: 12)).fill()
-                let label = "\(accepted.count + 1)" as NSString
-                label.draw(at: CGPoint(x: location.x - 20, y: location.y - 24), withAttributes: [
-                    .font: UIFont.boldSystemFont(ofSize: 16), .foregroundColor: accent
-                ])
-                // A short arrow follows the actual curve tangent after its start.
-                let samples = KanaStrokeMatcher.resample(expected, count: 12)
-                let a = scaled(samples[1]), b = scaled(samples[2])
-                let angle = atan2(b.y - a.y, b.x - a.x)
-                let arrow = UIBezierPath()
-                arrow.move(to: CGPoint(x: b.x - 9 * cos(angle - .pi / 6), y: b.y - 9 * sin(angle - .pi / 6)))
-                arrow.addLine(to: b)
-                arrow.addLine(to: CGPoint(x: b.x - 9 * cos(angle + .pi / 6), y: b.y - 9 * sin(angle + .pi / 6)))
-                arrow.lineWidth = 2
-                accent.setStroke()
-                arrow.stroke()
+            for stroke in glyph.strokes { draw(stroke, color: .label.withAlphaComponent(0.10), width: side * 0.032) }
+            if accepted.count < glyph.strokes.count {
+                let expected = glyph.strokes[accepted.count]
+                draw(expected, color: accent.withAlphaComponent(0.38), width: side * 0.034)
+                if let start = expected.first {
+                    let location = scaled(start)
+                    UIColor.systemOrange.setFill()
+                    UIBezierPath(ovalIn: CGRect(x: location.x - 6, y: location.y - 6, width: 12, height: 12)).fill()
+                    let label = "\(accepted.count + 1)" as NSString
+                    label.draw(at: CGPoint(x: max(2, location.x - 22), y: max(2, location.y - 24)), withAttributes: [
+                        .font: UIFont.boldSystemFont(ofSize: 16), .foregroundColor: accent
+                    ])
+                    // Keep the arrow clear of the starting dot even on a short kanji stroke.
+                    let length = max(1, KanaStrokeMatcher.length(expected) * side)
+                    let samples = KanaStrokeMatcher.resample(expected, count: 101)
+                    let tip = min(100, max(4, Int(3600 / length)))
+                    let a = scaled(samples[tip - 4]), b = scaled(samples[tip])
+                    let angle = atan2(b.y - a.y, b.x - a.x)
+                    let arrow = UIBezierPath()
+                    arrow.move(to: CGPoint(x: b.x - 9 * cos(angle - .pi / 6), y: b.y - 9 * sin(angle - .pi / 6)))
+                    arrow.addLine(to: b)
+                    arrow.addLine(to: CGPoint(x: b.x - 9 * cos(angle + .pi / 6), y: b.y - 9 * sin(angle + .pi / 6)))
+                    arrow.lineWidth = 3
+                    arrow.lineCapStyle = .round
+                    UIColor.systemOrange.setStroke()
+                    arrow.stroke()
+                }
             }
-        }
         }
         for stroke in accepted { draw(stroke, color: accent, width: side * 0.018) }
         draw(rejected, color: .systemOrange.withAlphaComponent(0.75), width: side * 0.018)

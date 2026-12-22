@@ -119,6 +119,14 @@ extension VaultStore {
         .combined(try documentSyncItems(path).map { syncStatus(at: $0) })
     }
 
+    /// Include study data and nested package assets, even when the document itself is local.
+    public func pendingCloudDownloads() throws -> Set<URL> {
+        try Set(syncItems(at: root).filter { item in
+            let status = try cloudStatus(at: item)
+            return !status.isAvailableLocally || status.state == .outdated || status.state == .downloading
+        })
+    }
+
     /// Enqueue transfers without coordinated reads or loading canvas manifests.
     /// iCloud owns upload scheduling; saving local edits makes them eligible.
     public func requestCloudDownloads(_ path: String? = nil) throws -> [String: String] {

@@ -324,3 +324,42 @@ private struct SeededRandom: RandomNumberGenerator {
         return state
     }
 }
+
+extension FlashcardPracticeTests {
+    @Test func modePickerMatchesQuestionAvailabilityIncludingSynonyms() {
+        let words = [card(), card("猫", translation: "кот"), card("ねこ"), card("犬", translation: "собака"),
+                     card("", translation: "пёс"), card("魚", translation: "")]
+        for mode in FlashcardPracticeMode.allCases {
+            for count in 0...words.count {
+                let vocabulary = Array(words.prefix(count))
+                let expected = words.filter { mode.canPractice($0, vocabulary: vocabulary) }
+                #expect(mode.eligibleCards(words, vocabulary: vocabulary) == expected)
+            }
+        }
+    }
+
+    @Test func mistakeScopeUsesReviewHistory() {
+        var mistake = card()
+        mistake.failedReviews = 1
+        let selection = FlashcardStudySelection(scope: .mistakes)
+        #expect(selection.cards(in: [card(), mistake], now: now) == [mistake])
+    }
+}
+
+extension FlashcardPracticeTests {
+    @Test func kanaTableUsesTheInitialSoundAndKeepsUnreadableCards() {
+        var sea = card("海")
+        sea.reading = "うみ"
+        var home = card("家")
+        home.reading = "イエ"
+        let missing = card("山")
+        let handwriting = card("")
+        let words = [missing, card("ｳﾄﾞﾝ"), sea, card("あめ"), home, card("うた"), handwriting, card("「うさぎ」")]
+        let groups = KanaWordGroup.groups(in: words)
+        #expect(groups.map(\.id) == ["あ", "い", "う", "#"])
+        #expect(groups[2].cards.map(\.japanese) == ["「うさぎ」", "うた", "ｳﾄﾞﾝ", "海"])
+        #expect(Set(groups.last?.cards.map(\.id) ?? []) == [missing.id, handwriting.id])
+        #expect(groups.flatMap(\.cards).count == words.count)
+        #expect(KanaWordGroup.groups(in: []).isEmpty)
+    }
+}

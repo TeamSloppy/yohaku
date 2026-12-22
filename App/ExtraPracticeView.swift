@@ -23,6 +23,7 @@ struct ExtraPracticeView: View {
     @State private var revealed = false
     @State private var response = ""
     @State private var readingChoice: String?
+    @State private var input = PracticeInput()
     @State private var responseDrawing: Data?
     @State private var tools = FlashcardDrawingTools()
     @State private var saving = false
@@ -61,7 +62,7 @@ struct ExtraPracticeView: View {
                 .onChange(of: workspace.dailyLessonContext) { _, _ in dismiss() }
                 .onChange(of: workspace.agent.configuration) { _, _ in cancelGeneration(); refresh() }
                 .onDisappear { cancelGeneration(); tools.hide() }
-                .onChange(of: store.state.session?.current?.id) { _, _ in revealed = false; response = ""; readingChoice = nil; responseDrawing = nil; tools.hide() }
+                .onChange(of: store.state.session?.current?.id) { _, _ in revealed = false; response = ""; readingChoice = nil; responseDrawing = nil; input = PracticeInput(); tools.hide() }
         }
     }
     private var selection: some View {
@@ -121,6 +122,7 @@ struct ExtraPracticeView: View {
                 if revealed {
                     FlashcardFieldContent(text: step.card.japanese, drawing: step.card.handwriting?.japanese, japaneseSize: 28).font(.title)
                     StudyReadingHint(card: step.card).id(step.id)
+                    if !step.card.japanese.isEmpty { StrokeGuideButton(word: step.card.japanese) }
                     FlashcardFieldContent(text: step.card.translation, drawing: step.card.handwriting?.translation)
                     if !response.isEmpty { Text("Ваш ответ: " + response) }
                     if let responseDrawing { FlashcardFieldContent(text: "", drawing: responseDrawing, maxHeight: 90).accessibilityIdentifier("extra-own-ink") }
@@ -132,9 +134,10 @@ struct ExtraPracticeView: View {
                     }
                 } else {
                     if step.mode != .recognition {
-                        if step.card.handwriting?.japanese != nil {
-                            FlashcardHandwritingField(title: "Напишите по памяти", identifier: "extra-ink-response", drawing: $responseDrawing, tools: tools)
-                        } else { TextField("Ответ по-японски", text: $response).textFieldStyle(.roundedBorder).accessibilityIdentifier("extra-response") }
+                        PracticeAnswerInput(identifier: "extra-ink-response", requiresInk: step.card.handwriting?.japanese != nil,
+                                            tools: tools, input: $input, response: $response, drawing: $responseDrawing) {
+                            TextField("Ответ по-японски", text: $response).textFieldStyle(.roundedBorder).accessibilityIdentifier("extra-response")
+                        }
                     }
                     Button("Показать ответ") { tools.hide(); revealed = true }.buttonStyle(.borderedProminent).accessibilityIdentifier("extra-reveal")
                 }

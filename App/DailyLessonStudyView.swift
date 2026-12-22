@@ -8,6 +8,7 @@ struct DailyLessonStudyView: View {
     @State private var revealed = false
     @State private var response = ""
     @State private var phraseChoice: FlashcardQuizChoice?
+    @State private var input = PracticeInput()
     @State private var responseDrawing: Data?
     @State private var tools = FlashcardDrawingTools()
     @State private var submitting = false
@@ -47,7 +48,7 @@ struct DailyLessonStudyView: View {
             .background(Palette.background).safeAreaPadding(.bottom, tools.bottomInset)
             .navigationTitle("Занятие").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { tools.hide(); dismiss() } } }
-            .onChange(of: lesson?.current?.id) { _, _ in revealed = false; response = ""; phraseChoice = nil; responseDrawing = nil; error = nil; tools.hide() }
+            .onChange(of: lesson?.current?.id) { _, _ in revealed = false; response = ""; phraseChoice = nil; responseDrawing = nil; input = PracticeInput(); error = nil; tools.hide() }
             .onChange(of: workspace.dailyLessonContext) { _, _ in tools.hide(); dismiss() }
             .onDisappear { tools.hide() }
         }
@@ -80,6 +81,7 @@ struct DailyLessonStudyView: View {
                 }
                 if quiz == nil { FlashcardFieldContent(text: step.card.japanese, drawing: step.card.handwriting?.japanese) }
                 StudyReadingHint(card: step.card).id(step.id)
+                if !step.card.japanese.isEmpty { StrokeGuideButton(word: step.card.japanese) }
                 if quiz == nil { FlashcardFieldContent(text: step.card.translation, drawing: step.card.handwriting?.translation) }
                 if !step.card.example.isEmpty {
                     Text(step.source == nil ? "Пример" : "Придуманный пример").font(.caption)
@@ -109,9 +111,8 @@ struct DailyLessonStudyView: View {
                         .accessibilityIdentifier("phrase-choice-\(index)")
                 }
             } else if step.mode != .recognition {
-                if step.card.handwriting?.japanese != nil {
-                    FlashcardHandwritingField(title: "Напишите по памяти", identifier: "study-ink-response", drawing: $responseDrawing, tools: tools)
-                } else {
+                PracticeAnswerInput(identifier: "study-ink-response", requiresInk: step.card.handwriting?.japanese != nil,
+                                    tools: tools, input: $input, response: $response, drawing: $responseDrawing) {
                     TextField("Введите ответ по-японски", text: $response, axis: .vertical)
                         .focused($responseFocused).textFieldStyle(.roundedBorder).accessibilityIdentifier("study-response")
                 }

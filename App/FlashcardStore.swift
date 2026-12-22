@@ -720,7 +720,7 @@ enum FlashcardScheduler {
         return fileURL
     }
 
-    private static func signature(_ card: Flashcard) -> String {
+    nonisolated static func signature(_ card: Flashcard) -> String {
         if card.handwriting != nil { return card.id.uuidString }
         return card.japanese.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() + "|" + card.translation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }

@@ -9,56 +9,76 @@ enum TodayColors {
     })
 }
 
-struct TodayPanel<Content: View>: View {
-    private let tinted: Bool
-    private let content: Content
-    init(tinted: Bool = false, @ViewBuilder content: () -> Content) {
-        self.tinted = tinted
-        self.content = content()
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) { content }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(24)
-            .background {
-                RoundedRectangle(cornerRadius: 26).fill(Palette.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 26).fill(Palette.accent.opacity(tinted ? 0.045 : 0)))
-            }
-            .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(Palette.accent.opacity(0.13)))
-    }
-}
+struct VocabularyButtonStyle: ButtonStyle {
+    var color = Color(red: 0.07, green: 0.52, blue: 0.33)
+    var filled = true
+    @Environment(\.isEnabled) private var enabled
 
-struct TodayPrimaryButtonStyle: ButtonStyle {
-    @Environment(\.colorScheme) private var scheme
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline)
-            .foregroundStyle(scheme == .dark ? Palette.background : .white)
-            .padding(.horizontal, 20).padding(.vertical, 17).frame(maxWidth: .infinity, minHeight: 54)
-            .background(Palette.accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 16))
-            .contentShape(RoundedRectangle(cornerRadius: 16))
+        let shape = RoundedRectangle(cornerRadius: 16)
+        let lift: CGFloat = configuration.isPressed ? 3 : 0
+        configuration.label
+            .font(.system(.headline, design: .rounded, weight: .bold))
+            .foregroundStyle(filled ? .white : color)
+            .padding(.horizontal, 8).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(filled ? color : Palette.surface, in: shape)
+            .overlay(shape.strokeBorder(color.opacity(filled ? 0 : 0.25), lineWidth: 2))
+            .offset(y: lift)
+            .background(shape.fill(filled ? color.mix(with: .black, by: 0.25) : color.opacity(0.25)).offset(y: 3))
+            .padding(.bottom, 3)
+            .contentShape(shape)
+            .opacity(enabled ? 1 : 0.45)
     }
 }
 
-struct TodayResourceLabel: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
+extension View {
+    func studyPanel(tint: Color = .secondary, highlighted: Bool = false, radius: CGFloat = 20) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        return background(Palette.surface, in: shape)
+            .background(shape.fill(tint.opacity(highlighted ? 0.9 : 0.25)).offset(y: 3))
+            .overlay(shape.fill(tint.opacity(highlighted ? 0.08 : 0)).allowsHitTesting(false))
+            .overlay(shape.strokeBorder(tint.opacity(highlighted ? 0.95 : 0.20), lineWidth: 2).allowsHitTesting(false))
+            .contentShape(shape)
+    }
+}
+
+struct TodayPanel<Content: View>: View {
+    private let content: Content
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) { content }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(20)
+            .studyPanel(tint: Palette.accent, radius: 24)
+    }
+}
+
+struct StudyTile: View {
     let title: String
     let subtitle: String
     let symbol: String
+    let tint: Color
+    var selected: Bool? = nil
     var body: some View {
-        HStack(spacing: 14) {
-            if !typeSize.isAccessibilitySize {
-                Image(systemName: symbol).font(.title3).foregroundStyle(Palette.accent)
-                    .frame(width: 44, height: 44).background(Palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 13))
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                if !typeSize.isAccessibilitySize { Text(subtitle).font(.caption).foregroundStyle(TodayColors.secondary).fixedSize(horizontal: false, vertical: true) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            if !typeSize.isAccessibilitySize { Image(systemName: "arrow.up.right").font(.caption.weight(.semibold)).foregroundStyle(Palette.accent).accessibilityHidden(true) }
-        }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Palette.accent.opacity(0.10)))
-            .contentShape(RoundedRectangle(cornerRadius: 20))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: symbol).font(.title2.bold()).foregroundStyle(tint)
+                    .frame(width: 44, height: 44).background(tint.opacity(0.14), in: Circle())
+                Spacer()
+                if let selected {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3.bold()).foregroundStyle(selected ? tint : Color.secondary.opacity(0.35))
+                } else {
+                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+                }
+            }.accessibilityHidden(true)
+            Text(title).font(.system(.headline, design: .rounded, weight: .bold)).foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(subtitle).font(.caption).foregroundStyle(TodayColors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .studyPanel(tint: selected == nil ? tint : selected == true ? tint : .secondary, highlighted: selected == true)
     }
 }
 
@@ -66,19 +86,32 @@ struct TodayNotebookIllustration: View {
     let size: CGFloat
     var body: some View {
         ZStack {
-            Circle().fill(Palette.accent.opacity(0.06)).frame(width: size * 0.96, height: size * 0.96)
-            RoundedRectangle(cornerRadius: size * 0.09).fill(Palette.accent.opacity(0.12))
-                .frame(width: size * 0.63, height: size * 0.78).rotationEffect(.degrees(-13)).offset(x: -size * 0.05, y: size * 0.015)
-            RoundedRectangle(cornerRadius: size * 0.09).fill(Palette.surface)
-                .overlay(RoundedRectangle(cornerRadius: size * 0.09).strokeBorder(Palette.accent.opacity(0.22)))
-                .overlay {
-                    VStack(spacing: size * 0.06) {
-                        StudyTypography.label("あ", size: size * 0.36).foregroundStyle(Palette.accent)
-                        Capsule().fill(Palette.accent.opacity(0.20)).frame(width: size * 0.30, height: 2)
-                        Capsule().fill(Palette.accent.opacity(0.10)).frame(width: size * 0.21, height: 2)
+            Circle().fill(.cyan.opacity(0.12))
+            Group {
+                RoundedRectangle(cornerRadius: size * 0.10).fill(Color.blue.mix(with: .black, by: 0.22))
+                    .offset(y: size * 0.055)
+                RoundedRectangle(cornerRadius: size * 0.10).fill(.white)
+                    .overlay(RoundedRectangle(cornerRadius: size * 0.10).strokeBorder(.blue, lineWidth: 3))
+                    .offset(y: size * 0.03)
+                RoundedRectangle(cornerRadius: size * 0.10).fill(.blue.gradient)
+                    .overlay {
+                        StudyTypography.label("あ", size: size * 0.36).foregroundStyle(.white).offset(x: size * 0.035)
                     }
-                }
-                .frame(width: size * 0.63, height: size * 0.78).rotationEffect(.degrees(9)).offset(x: size * 0.06, y: -size * 0.025)
+                    .overlay(alignment: .leading) {
+                        VStack(spacing: size * 0.09) {
+                            ForEach(0..<4, id: \.self) { _ in
+                                Capsule().fill(.white).frame(width: size * 0.15, height: size * 0.045)
+                                    .shadow(color: .black.opacity(0.22), radius: 0, y: 1.5)
+                            }
+                        }.offset(x: -size * 0.055)
+                    }
+            }
+            .frame(width: size * 0.59, height: size * 0.70)
+            .rotationEffect(.degrees(12))
+            Image(systemName: "sparkle").font(.system(size: size * 0.28)).foregroundStyle(.orange)
+                .offset(x: -size * 0.36, y: -size * 0.43)
+            Image(systemName: "sparkle").font(.system(size: size * 0.20)).foregroundStyle(.yellow)
+                .offset(x: size * 0.41, y: size * 0.29)
         }.frame(width: size, height: size).accessibilityHidden(true)
     }
 }

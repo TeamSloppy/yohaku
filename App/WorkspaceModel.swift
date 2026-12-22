@@ -60,6 +60,7 @@ struct DocumentTab: Codable, Identifiable, Equatable {
     private(set) var cloudSyncStatus = VaultFileSyncStatus(.checking, isAvailableLocally: false)
     private(set) var isRequestingCloudSync = false
     private(set) var isOpeningICloud = false
+    private(set) var cloudDownloadProgress: String?
     var cloudSyncError: String? { cloudOperationError ?? cloudDownloadError ?? replicaNotice }
     private var cloudOperationError: String?
     private var cloudDownloadError: String?
@@ -372,6 +373,18 @@ struct DocumentTab: Codable, Identifiable, Equatable {
                         progress.trained = Set(modules.prefix(while: { $0.id != first.id }).flatMap(\.items).map(\.id) + first.items.map(\.id))
                         state.course = progress
                     }
+                }
+                if ProcessInfo.processInfo.arguments.contains("--kana-table-fixture"), flashcards.cards.isEmpty {
+                    let words = [
+                        ("愛", "あい", "любовь"), ("青", "あお", "синий"), ("秋", "あき", "осень"),
+                        ("朝", "あさ", "утро"), ("雨", "あめ", "дождь"), ("家", "いえ", "дом"),
+                        ("石", "いし", "камень"), ("犬", "いぬ", "собака"), ("色", "いろ", "цвет"),
+                        ("上", "うえ", "верх"), ("ウサギ", "ウサギ", "кролик"), ("歌", "うた", "песня"),
+                        ("うどん", "", "лапша удон"), ("海", "うみ", "море"), ("駅", "えき", "станция"),
+                        ("音", "おと", "звук"), ("川", "かわ", "река"), ("木", "き", "дерево"),
+                        ("空", "そら", "небо"), ("猫", "ねこ", "кошка"), ("山", "", "гора")
+                    ]
+                    _ = await flashcards.add(words.map { Flashcard(japanese: $0.0, reading: $0.1, translation: $0.2) })
                 }
                 if ProcessInfo.processInfo.arguments.contains("--learning-fixture"), flashcards.cards.isEmpty {
                     for (word, reading, meaning) in [("大きい", "おおきい", "Большой"), ("家", "いえ", "Дом")] {
@@ -762,6 +775,88 @@ struct DocumentTab: Codable, Identifiable, Equatable {
         if !query.isEmpty { search() }
     }
 
+    /// Open an existing cloud vault without seeding it from the current folder.
+    /// A second request in a paired vault also picks up evicted study metadata.
+    func downloadICloudData() async {
+        guard !isOpeningICloud, !isRequestingCloudSync else { return }
+        let source = store
+        isOpeningICloud = true
+        error = nil
+        cloudDownloadProgress = String(localized: "Проверяю хранилище iCloud…")
+        defer { isOpeningICloud = false; cloudDownloadProgress = nil }
+        do {
+            if isUsingICloud, let provider = cloudStore {
+                try await downloadCloudFiles(from: provider)
+                guard store === source else { return }
+                cloudOperationError = nil
+                cloudDownloadError = nil
+                await refresh()
+                await restoreDownloadedCloudTabs()
+            } else {
+                guard let cloud = await Self.defaultICloudVaultURL() else {
+                    throw StudyError.modelUnavailable(String(localized: "iCloud Drive недоступен. Войдите в iCloud и включите iCloud Drive."))
+                }
+                let inventory = try await Self.cloudInventory(at: cloud)
+                guard store === source else { return }
+                try await openExistingCloudVault(at: cloud, inventory: inventory)
+                guard isUsingICloud, let root, Self.isSameLocation(root, cloud) else { return }
+                rememberDefaultCloudVault(cloud)
+            }
+        } catch {
+            if store === source {
+                self.error = String.localizedStringWithFormat(String(localized: "Не удалось открыть iCloud: %@"), error.localizedDescription)
+            }
+        }
+    }
+
+    func openExistingCloudVault(at url: URL, inventory: [URL], cloudFiles: any VaultCloudFileAccess = SystemVaultCloudFileAccess()) async throws {
+        let source = store
+        let provider = VaultStore(root: url, cloudFiles: cloudFiles)
+        await provider.updateCloudOnlyFiles(inventory)
+        let identifier: String
+        do {
+            identifier = try await provider.identifierForOpening(createIfMissing: false)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            throw StudyError.modelUnavailable(String(localized: "Хранилище Yohaku в iCloud пока не найдено. Проверьте аккаунт и дождитесь синхронизации."))
+        }
+        guard store === source else { throw StudyImportError.staleVault }
+        try await downloadCloudFiles(from: provider)
+        guard store === source else { throw StudyImportError.staleVault }
+        let cached = cachedReplica(at: url, id: identifier)
+        try await openVault(url, remember: false, iCloud: true, cloudFiles: cloudFiles,
+                            requireExistingIdentifier: true, expectedIdentifier: identifier, cloudInventory: inventory)
+        if cached { await refresh() }
+    }
+
+    private func downloadCloudFiles(from provider: VaultStore) async throws {
+        let context = dailyLessonContext
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(90)
+        var requested = Set<URL>()
+        while true {
+            try Task.checkCancellation()
+            guard dailyLessonContext == context else { throw StudyImportError.staleVault }
+            let pending = try await provider.pendingCloudDownloads()
+            guard !pending.isEmpty else { return }
+            if !pending.isSubset(of: requested) {
+                let failures = try await provider.requestCloudDownloads()
+                if let failure = downloadError(in: failures) { throw StudyError.modelUnavailable(failure) }
+                requested.formUnion(pending)
+            }
+            cloudDownloadProgress = String(localized: "Загружаю из iCloud. Осталось файлов: \(pending.count)")
+            guard clock.now < deadline else {
+                throw StudyError.modelUnavailable(String(localized: "iCloud продолжает загрузку. Проверьте подключение и повторите попытку."))
+            }
+            try await clock.sleep(for: .seconds(1))
+        }
+    }
+
+    private func rememberDefaultCloudVault(_ cloud: URL) {
+        UserDefaults.standard.set(cloud, forKey: "default-icloud-vault")
+        UserDefaults.standard.set(vaultID, forKey: "default-icloud-vault-id")
+        UserDefaults.standard.removeObject(forKey: "vault-bookmark")
+    }
+
     func useDefaultICloudVault() async {
         guard !isOpeningICloud else { return }
         isOpeningICloud = true
@@ -786,9 +881,7 @@ struct DocumentTab: Codable, Identifiable, Equatable {
                 guard self.store === source else { return }
             }
             try await openVault(cloud, remember: false, iCloud: true, cloudInventory: inventory)
-            UserDefaults.standard.set(cloud, forKey: "default-icloud-vault")
-            UserDefaults.standard.set(vaultID, forKey: "default-icloud-vault-id")
-            UserDefaults.standard.removeObject(forKey: "vault-bookmark")
+            rememberDefaultCloudVault(cloud)
             error = nil
         } catch {
             self.error = String.localizedStringWithFormat(String(localized: "Не удалось открыть iCloud: %@"), error.localizedDescription)
