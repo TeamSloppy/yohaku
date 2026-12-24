@@ -76,7 +76,7 @@ struct StudyReminderTime: Equatable, Sendable {
             return StudyWidgetCard(id: card.id, japanese: card.japanese, reading: card.reading, translation: card.translation,
                                    japaneseImage: image(card.handwriting?.japanese),
                                    readingImage: image(card.handwriting?.reading),
-                                   translationImage: image(card.handwriting?.translation))
+                                   translationImage: image(card.handwriting?.translation), language: card.language)
         }, showsReading: showsReading)
     }
 

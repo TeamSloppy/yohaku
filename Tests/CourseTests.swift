@@ -3,6 +3,38 @@ import Testing
 @testable import Yohaku
 
 struct CourseTests {
+    @Test @MainActor func englishCourseResumesIndependentlyAndUnlocksItsNextTopic() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LearningStore()
+        await store.open(root)
+        let japanese = try CourseCatalog.load()
+        let english = try CourseCatalog.load(language: .english)
+        let japaneseFirst = try #require(japanese.first)
+        let englishFirst = try #require(english.first)
+        try await store.startCourse(japaneseFirst, checkpoint: false, duration: .short, modules: japanese, ifCurrent: { true })
+        let japaneseSession = try #require(store.state.courseSession)
+        try await store.startCourse(englishFirst, checkpoint: true, duration: .short, modules: english, ifCurrent: { true })
+        let englishSession = try #require(store.state[session: .english])
+        #expect(englishSession.steps.allSatisfy { $0.card.studyLanguage == .english && $0.courseTask?.glyph == nil })
+        #expect(Set(englishSession.steps.compactMap { $0.courseTask?.phase }) == [.recognition, .production])
+
+        await store.open(root)
+        #expect(store.state[session: .english] == englishSession)
+        while let step = store.state[session: .english]?.current {
+            try await store.answerCourse(sessionID: englishSession.id, stepID: step.id, rating: .remembered,
+                                         response: "", language: .english, ifCurrent: { true })
+        }
+        #expect(store.state.courseSession == japaneseSession)
+        #expect(store.state.course == nil)
+        let englishProgress = try #require(store.state[progress: .english])
+        #expect(CourseCatalog.unlocked(english[1].id, modules: english, progress: englishProgress))
+        #expect(englishProgress.checks.first?.scores == [.reading: 1, .usage: 1])
+        #expect(FlashcardAnswer.matchesEnglishExpression(" I’m   a student ", expected: "I am a student."))
+        #expect(FlashcardAnswer.matchesEnglishExpression("Счет пожалуйста", expected: "Счёт, пожалуйста."))
+        #expect(!FlashcardAnswer.matches("həˈloʊ", card: .init(japanese: "Hello!", reading: "həˈloʊ", translation: "Привет!", language: .english)))
+    }
+
     @Test func eightyPercentIsRequiredForEachSkill() throws {
         var module = try #require(CourseCatalog.load().first); module.items = Array(module.items.prefix(5))
         let steps = CourseCatalog.steps(module, checkpoint: true, progress: .init(), duration: .long)

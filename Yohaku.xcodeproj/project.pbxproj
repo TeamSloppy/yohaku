@@ -69,6 +69,7 @@
 		92B262D5E9456B8FF37A5313 /* AppleTVWordExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3850F1AE8435CEB1DA4DBD18 /* AppleTVWordExport.swift */; };
 		93B095E029A923D4C8063876 /* StudyWidgetData.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50120726506BC3668EED89E /* StudyWidgetData.swift */; };
 		9B0C6ED3ECFADA3C3203C10C /* StudyFileWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5256A40F074BC29AF3EE74D5 /* StudyFileWriter.swift */; };
+		A28C8915A2E83F8E5B802092 /* WordsConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4DCE55AEB3C7D3C1936EF1B /* WordsConfiguration.swift */; };
 		A3109A596CD1BFC7DD8FF548 /* StudyWidgetData.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50120726506BC3668EED89E /* StudyWidgetData.swift */; };
 		A372855EED47F9D8C50291C0 /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CD28318919F44FC42986A60 /* TodayView.swift */; };
 		A3D06CB21A565D886A8476D5 /* PronunciationServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4C2CA452694A61FE197229 /* PronunciationServices.swift */; };
@@ -76,6 +77,7 @@
 		A66E312D49E7655C4B23F177 /* CourseKanji.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE85A4CAC2722D985AB801FE /* CourseKanji.swift */; };
 		A6C08EC41E7BB96BAFA19406 /* WorkspaceNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 124A9C609A092529105EF74B /* WorkspaceNavigation.swift */; };
 		A9FAC55C5B92F9AE729FA8AC /* PracticeGeneration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BCCD440B736F970D022E948 /* PracticeGeneration.swift */; };
+		AB76783A975CDA80772B58AF /* CourseEnglish.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF975FBEFBEE7A1D852CC3BD /* CourseEnglish.swift */; };
 		AEC39669CA089F5956AD84EA /* LearningSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10CBD15B2E40594CC6DD6710 /* LearningSession.swift */; };
 		AFA40FAB86AAF6E1B17CB8B6 /* NetworkModelSettingsState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84E38EC101D75DC93A3275A6 /* NetworkModelSettingsState.swift */; };
 		B034BBA270E9222EBC056164 /* HandwritingRecognitionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF55C311F7B9529B9B80DE95 /* HandwritingRecognitionView.swift */; };
@@ -119,6 +121,7 @@
 		F0FDE4B949DEF6A8587D9B10 /* SourceNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A14B26FA95CB0A9DA19ADF53 /* SourceNavigationTests.swift */; };
 		F1952ABD14DFF18BF8FF29B6 /* FlashcardSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38CCA7B3A7015D236E359D8D /* FlashcardSharing.swift */; };
 		F2B796B633E54D73203C9B39 /* ModelHubView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6CBB703E3D234D7730CBD12 /* ModelHubView.swift */; };
+		F54FD86811109DC8A2C4EA92 /* WordsConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4DCE55AEB3C7D3C1936EF1B /* WordsConfiguration.swift */; };
 		F7CBA986AD6AF4890118C683 /* YohakuWordsWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 612B04B2C32941155F3069E9 /* YohakuWordsWidget.swift */; };
 		F867C2F169B6F2126248472F /* StudyTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C0D4BD9C3DC3E1D1492444B /* StudyTypography.swift */; };
 		F9E3B7428E9B0DEC2A3A39AE /* PhrasePracticeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35575D494B22B0DE37CB39E1 /* PhrasePracticeTests.swift */; };
@@ -260,9 +263,11 @@
 		B120FD718C9835033D6EF63A /* FlashcardStudySetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashcardStudySetupView.swift; sourceTree = "<group>"; };
 		B17B1C7331F9D73B5E1214CF /* StudyMaterialState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyMaterialState.swift; sourceTree = "<group>"; };
 		B441661648492827A8B97D0A /* ru */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/Localizable.strings; sourceTree = "<group>"; };
+		B4DCE55AEB3C7D3C1936EF1B /* WordsConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WordsConfiguration.swift; sourceTree = "<group>"; };
 		B6D1114A1D265BEDA6D0EC21 /* FlashcardHandwriting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashcardHandwriting.swift; sourceTree = "<group>"; };
 		B874245D9BA122F0C6990795 /* FlashcardPractice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlashcardPractice.swift; sourceTree = "<group>"; };
 		BDAFC1D913E9244E33B25F56 /* DocumentRename.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentRename.swift; sourceTree = "<group>"; };
+		BF975FBEFBEE7A1D852CC3BD /* CourseEnglish.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CourseEnglish.swift; sourceTree = "<group>"; };
 		C2FBACA4654F94F1B7BA572A /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		C31F952F4FE199553764631D /* YohakuTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = YohakuTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC6D878D37E5DAE721451AB2 /* SloppyConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SloppyConnectionTests.swift; sourceTree = "<group>"; };
@@ -329,6 +334,7 @@
 				76BE64E21157E04ADC3DF3FE /* Assets.xcassets */,
 				16EAAA2FB91CEAF25EF9E707 /* BookImport.swift */,
 				395F9EBCE671AC8C648DAB6F /* CourseCatalog.swift */,
+				BF975FBEFBEE7A1D852CC3BD /* CourseEnglish.swift */,
 				2B2859B974197932D6D68498 /* CourseHiragana.swift */,
 				EE85A4CAC2722D985AB801FE /* CourseKanji.swift */,
 				D2806DB6134CF8E1D2F2E40F /* CourseKatakana.swift */,
@@ -491,6 +497,7 @@
 			children = (
 				4C0D4BD9C3DC3E1D1492444B /* StudyTypography.swift */,
 				A50120726506BC3668EED89E /* StudyWidgetData.swift */,
+				B4DCE55AEB3C7D3C1936EF1B /* WordsConfiguration.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -664,6 +671,7 @@
 			files = (
 				F867C2F169B6F2126248472F /* StudyTypography.swift in Sources */,
 				A3109A596CD1BFC7DD8FF548 /* StudyWidgetData.swift in Sources */,
+				F54FD86811109DC8A2C4EA92 /* WordsConfiguration.swift in Sources */,
 				F7CBA986AD6AF4890118C683 /* YohakuWordsWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -677,6 +685,7 @@
 				92B262D5E9456B8FF37A5313 /* AppleTVWordExport.swift in Sources */,
 				0928DFACE791F54207E51CCC /* BookImport.swift in Sources */,
 				8B05953D3CBD4D714F132E0D /* CourseCatalog.swift in Sources */,
+				AB76783A975CDA80772B58AF /* CourseEnglish.swift in Sources */,
 				0C83D8F1C4D500CBEA8A3DC2 /* CourseHiragana.swift in Sources */,
 				A66E312D49E7655C4B23F177 /* CourseKanji.swift in Sources */,
 				0FD5B4F6640C4F2D8D226C24 /* CourseKatakana.swift in Sources */,
@@ -730,6 +739,7 @@
 				93B095E029A923D4C8063876 /* StudyWidgetData.swift in Sources */,
 				864C5B1EDC46546B37F52930 /* TodayComponents.swift in Sources */,
 				A372855EED47F9D8C50291C0 /* TodayView.swift in Sources */,
+				A28C8915A2E83F8E5B802092 /* WordsConfiguration.swift in Sources */,
 				E391658FB23222D4FA0FB68D /* WorkspaceModel.swift in Sources */,
 				C8842F63ADC9F9CBAD25D0D5 /* WorkspaceView.swift in Sources */,
 				E45FA4D6FA0885996E3448E2 /* WritingWorkbook.swift in Sources */,

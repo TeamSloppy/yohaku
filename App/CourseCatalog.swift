@@ -19,6 +19,7 @@ struct CourseTask: Codable, Equatable, Sendable {
     var skill: CourseSkill
     var glyph: KanaGlyph?
     var readingAlternatives: [String]?
+    var meaningAlternatives: [String]?
 }
 struct CourseAttempt: Codable, Equatable, Sendable {
     var moduleID: String
@@ -52,8 +53,11 @@ struct CourseItem: Identifiable, Sendable {
     var glyph: KanaGlyph?
     var writingHint = ""
     var readingAlternatives: [String] = []
+    var meaningAlternatives: [String] = []
+    var language: StudyLanguage = .japanese
     var card: Flashcard {
         var card = Flashcard(japanese: japanese, reading: reading, translation: meaning)
+        if language != .japanese { card.language = language }
         card.courseItemID = id; card.note = writingHint; return card
     }
 }
@@ -66,10 +70,12 @@ struct CourseModule: Identifiable, Sendable {
     var passage: String = ""
     var passageMeaning: String = ""
     var particles: Set<String> = []
+    var language: StudyLanguage = .japanese
 }
 enum CourseCatalog {
     static let version = 1
-    static func load() throws -> [CourseModule] {
+    static func load(language: StudyLanguage = .japanese) throws -> [CourseModule] {
+        if language == .english { return english }
         let glyphs = try CourseTemplates.load()
         return try hiragana(glyphs) + katakana(glyphs) + [firstKanji(glyphs)] + n5(glyphs)
     }
@@ -88,7 +94,9 @@ enum CourseCatalog {
                       duration: DailyLessonDuration) -> [LearningStep] {
         func step(_ item: CourseItem, _ phase: CoursePhase, _ skill: CourseSkill) -> LearningStep {
             .init(card: item.card, mode: .recognition, reason: module.title,
-                  courseTask: .init(itemID: item.id, phase: phase, skill: skill, glyph: item.glyph, readingAlternatives: item.readingAlternatives))
+                  courseTask: .init(itemID: item.id, phase: phase, skill: skill, glyph: item.glyph,
+                                    readingAlternatives: item.readingAlternatives,
+                                    meaningAlternatives: item.meaningAlternatives.isEmpty ? nil : item.meaningAlternatives))
         }
         if checkpoint {
             return module.items.flatMap { item in

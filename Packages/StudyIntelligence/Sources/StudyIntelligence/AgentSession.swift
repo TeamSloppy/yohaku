@@ -50,7 +50,7 @@ public final class AgentSession {
         if loadedModelID != nil { await MLXLanguageModel.removeAllFromCache() }
         loadedModelID = nil
     }
-    public func generateFlashcards(topic: String, count: Int = 10) async throws -> [GeneratedFlashcard] {
+    public func generateFlashcards(topic: String, count: Int = 10, learningEnglish: Bool = false) async throws -> [GeneratedFlashcard] {
         let cleanTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !running, !cleanTopic.isEmpty else {
             throw ModelConnectionError.message(String(localized: "Введите тему и дождитесь завершения текущего ответа."))
@@ -60,14 +60,24 @@ public final class AgentSession {
         defer { running = false; status = ""; modelSession = nil }
         do {
             let model = try await makeModel(configuration: config)
-            let session = LanguageModelSession(model: model, instructions: config.provider == .apple ? """
+            let instructions: String
+            if learningEnglish {
+                instructions = """
+                    Create English study cards for a Russian-speaking learner. Return only a JSON array with string fields japanese, reading, translation, example and note. Put the English word or phrase in japanese, optional IPA in reading, a Russian translation in translation, a brief English example in example, and a short Russian usage note in note. Keep the keys exactly as written. Avoid duplicate cards and stay on topic.
+                    """
+            } else if config.provider == .apple {
+                instructions = """
                 Create Japanese study cards. Return only a JSON array of objects with string fields japanese, reading, translation, example and note. Use hiragana for reading, one brief example, and \(AppleInference.responseLanguage) for translation and note.
-                """ : """
+                """
+            } else {
+                instructions = """
                 Ты создаёшь карточки для изучения японского языка русскоязычным учеником.
                 Верни только JSON-массив без Markdown. Каждый объект строго содержит строки japanese, reading, translation, example, note.
                 Japanese — слово или короткая фраза на японском; reading — чтение хираганой; translation — перевод на русский; example — короткий естественный пример; note — краткая подсказка.
                 Не повторяй карточки и не добавляй сведения вне указанной темы.
-                """)
+                """
+            }
+            let session = LanguageModelSession(model: model, instructions: instructions)
             modelSession = session
             let requested = max(1, min(count, config.topicCardLimit))
             let topic = config.provider == .apple ? AppleInference.prefix(cleanTopic, bytes: 600) : String(cleanTopic.prefix(500))

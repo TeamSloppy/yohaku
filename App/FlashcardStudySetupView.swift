@@ -60,7 +60,7 @@ struct FlashcardStudySetupView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Как будем заниматься?").font(.system(.title2, design: .rounded, weight: .heavy))
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 14) {
-                    ForEach(FlashcardPracticeMode.allCases) { option in
+                    ForEach(FlashcardPracticeMode.allCases.filter { filter.language != .english || $0 != .kana }) { option in
                         modeButton(option)
                     }
                 }
@@ -121,7 +121,9 @@ struct FlashcardStudySetupView: View {
                                 Text("Сразу проверка").tag(false)
                             }.pickerStyle(.menu).accessibilityIdentifier("study-workflow")
                             Picker("В проверке", selection: $prompt) {
-                                ForEach(FlashcardStudyPrompt.allCases) { Text($0.title).tag($0).disabled($0 == .kana && missingKana) }
+                                ForEach(FlashcardStudyPrompt.allCases.filter { filter.language != .english || $0 != .kana }) {
+                                    Text($0.title).tag($0).disabled($0 == .kana && missingKana)
+                                }
                             }.pickerStyle(.menu).accessibilityIdentifier("study-prompt-style")
                         }
                     }
@@ -154,13 +156,14 @@ struct FlashcardStudySetupView: View {
             initialized = true
             if filter.mistakesOnly && cards.contains(where: \.hasMistakes) {
                 scope = .mistakes
-            } else if filter != PracticeFilter() {
+            } else if filter.sourcePath != nil || !filter.search.isEmpty || filter.mistakesOnly {
                 scope = .all
             } else if !cards.contains(where: { $0.reviewCount == 0 }) {
                 scope = cards.contains(where: { $0.dueAt <= Date() }) ? .due : .all
             }
             let initial = FlashcardStudySelection(scope: scope).candidates(in: cards)
-            if StudyCompanion.shared.showsReading && initial.allSatisfy({ FlashcardStudyPrompt.kana(for: $0) != nil }) {
+            if filter.language != .english && !initial.isEmpty && StudyCompanion.shared.showsReading &&
+                initial.allSatisfy({ FlashcardStudyPrompt.kana(for: $0) != nil }) {
                 prompt = .kana
             }
         }

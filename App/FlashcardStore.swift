@@ -36,6 +36,10 @@ struct Flashcard: Codable, Identifiable, Equatable, Sendable {
     var handwriting: FlashcardHandwriting?
     var phrasePractice: PhrasePractice?
     var courseItemID: String?
+    // Existing cards have no language field and are Japanese.
+    var language: StudyLanguage?
+
+    var studyLanguage: StudyLanguage { language ?? .japanese }
 
     var reviewCount: Int { successfulReviews + failedReviews }
 
@@ -532,6 +536,10 @@ enum FlashcardScheduler {
             updated.appliedLessonOperationID = current.appliedLessonOperationID
             updated.appliedPracticeReviewIDs = current.appliedPracticeReviewIDs
             updated.phrasePractice = current.phrasePractice
+            updated.courseItemID = current.courseItemID
+            if current.courseItemID != nil || current.phrasePractice != nil {
+                updated.language = current.language
+            }
             cards[index] = updated
             return true
         }
@@ -681,7 +689,10 @@ enum FlashcardScheduler {
             guard ifCurrent() else { return false }
             for card in incoming {
                 guard let key = card.courseItemID, !cards.contains(where: { $0.courseItemID == key }) else { continue }
-                if let index = cards.firstIndex(where: { $0.japanese == card.japanese && $0.translation == card.translation && $0.courseItemID == nil }) {
+                if let index = cards.firstIndex(where: {
+                    $0.studyLanguage == card.studyLanguage && $0.japanese == card.japanese &&
+                    $0.translation == card.translation && $0.courseItemID == nil
+                }) {
                     cards[index].courseItemID = key
                 } else { cards.append(card) }
             }
@@ -722,6 +733,8 @@ enum FlashcardScheduler {
 
     nonisolated static func signature(_ card: Flashcard) -> String {
         if card.handwriting != nil { return card.id.uuidString }
-        return card.japanese.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() + "|" + card.translation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return [card.studyLanguage.rawValue, card.japanese, card.translation]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .joined(separator: "|")
     }
 }

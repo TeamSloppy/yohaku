@@ -7,14 +7,16 @@ struct StudyMaterialFields: Codable, Equatable, Sendable {
     var translation: String
     var example: String
     var note: String
+    var language: StudyLanguage?
     init(_ card: Flashcard) {
         japanese = card.japanese; reading = card.reading; translation = card.translation
         example = card.example; note = card.note
+        language = card.studyLanguage == .japanese ? nil : card.studyLanguage
     }
     var fingerprint: [String] {
         [japanese, reading, translation, example, note].map {
             $0.precomposedStringWithCanonicalMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
-        }
+        } + [(language ?? .japanese).rawValue]
     }
 }
 
@@ -45,7 +47,7 @@ struct StudyMaterialRecord: Codable, Equatable, Identifiable, Sendable {
     var sourceSuperseded: Bool?
     func makeCard() -> Flashcard {
         var card = Flashcard(japanese: fields.japanese, reading: fields.reading, translation: fields.translation,
-                             example: fields.example, note: fields.note)
+                             example: fields.example, note: fields.note, language: fields.language)
         card.sourcePath = source.path; card.sourcePageID = source.pageID; card.sourceRegion = source.region
         card.sourceExcerpt = source.quote; card.sourceTextOrigin = source.origin; card.materialID = id
         return card

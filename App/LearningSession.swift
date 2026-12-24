@@ -60,6 +60,11 @@ struct PracticeEvidence: Codable, Equatable, Sendable {
     var practicedAt: Date
 }
 
+struct EnglishCourseState: Codable, Equatable, Sendable {
+    var progress: CourseProgress?
+    var session: LearningSession?
+}
+
 struct LearningState: Codable, Equatable, Sendable {
     var schemaVersion = 1
     var session: LearningSession?
@@ -67,16 +72,44 @@ struct LearningState: Codable, Equatable, Sendable {
     var evidence: [PracticeEvidence] = []
     var course: CourseProgress?
     var courseSession: LearningSession?
+    var englishCourse: EnglishCourseState?
+
+    subscript(progress language: StudyLanguage) -> CourseProgress? {
+        get { language == .japanese ? course : englishCourse?.progress }
+        set {
+            if language == .japanese { course = newValue }
+            else {
+                if englishCourse == nil { englishCourse = .init() }
+                englishCourse?.progress = newValue
+            }
+        }
+    }
+
+    subscript(session language: StudyLanguage) -> LearningSession? {
+        get { language == .japanese ? courseSession : englishCourse?.session }
+        set {
+            if language == .japanese { courseSession = newValue }
+            else {
+                if englishCourse == nil { englishCourse = .init() }
+                englishCourse?.session = newValue
+            }
+        }
+    }
+
     func validate() throws {
         guard schemaVersion == 1 || schemaVersion == 2 else { throw StudyImportError.unavailable }
         try session?.validate()
-        try courseSession?.validate()
-        guard (course?.checks.count ?? 0) <= 512 else { throw DailyLessonError.invalidSnapshot }
-        guard (course == nil && courseSession == nil) || schemaVersion == 2,
-              courseSession == nil || courseSession?.course != nil,
-              session?.course == nil,
-              (course?.checks ?? []).allSatisfy({ !$0.moduleID.isEmpty && !$0.scores.isEmpty && $0.scores.values.allSatisfy { $0.isFinite && (0...1).contains($0) } }) else {
-            throw DailyLessonError.invalidSnapshot
+        guard session?.course == nil else { throw DailyLessonError.invalidSnapshot }
+        for language in StudyLanguage.allCases {
+            let progress = self[progress: language], lesson = self[session: language]
+            try lesson?.validate()
+            let checks = progress?.checks ?? []
+            guard (progress == nil && lesson == nil) || schemaVersion == 2,
+                  lesson == nil || (lesson?.course != nil && lesson?.steps.allSatisfy { $0.card.studyLanguage == language } == true),
+                  checks.count <= 512,
+                  checks.allSatisfy({ !$0.moduleID.isEmpty && !$0.scores.isEmpty && $0.scores.values.allSatisfy { $0.isFinite && (0...1).contains($0) } }) else {
+                throw DailyLessonError.invalidSnapshot
+            }
         }
         guard recentCardIDs.count <= 40, evidence.count <= 2000,
               Set(evidence.map(\.cardID)).count == evidence.count else { throw DailyLessonError.invalidSnapshot }
@@ -91,12 +124,16 @@ enum ExtraPracticePlanner {
     static func plan(cards: [Flashcard], materials: [StudyMaterialRecord], state: LearningState,
                      duration: DailyLessonDuration, now: Date = Date()) -> [LearningStep] {
         let eligible = DailyLessonPlanner.eligibleCards(cards, materials: materials, now: .distantFuture)
-            .filter { ($0.reviewCount > 0 || $0.courseItemID.map { state.course?.trained.contains($0) == true } == true) &&
-                (!$0.japanese.isEmpty || $0.handwriting?.japanese != nil) && (!$0.translation.isEmpty || $0.handwriting?.translation != nil) }
+            .filter { card in
+                let progress = state[progress: card.studyLanguage]
+                return (card.reviewCount > 0 || card.courseItemID.map { progress?.trained.contains($0) == true } == true) &&
+                    (!card.japanese.isEmpty || card.handwriting?.japanese != nil) &&
+                    (!card.translation.isEmpty || card.handwriting?.translation != nil)
+            }
         let evidence = Dictionary(uniqueKeysWithValues: state.evidence.map { ($0.cardID, $0) })
         let recent = Set(state.recentCardIDs)
         func difficulty(_ card: Flashcard) -> Int {
-            if let key = card.courseItemID, state.course?.mistakes.contains(key) == true { return 2 }
+            if let key = card.courseItemID, state[progress: card.studyLanguage]?.mistakes.contains(key) == true { return 2 }
             let rating = evidence[card.id]?.rating ?? card.lastRating
             return rating == .forgot ? 2 : rating == .hard ? 1 : 0
         }

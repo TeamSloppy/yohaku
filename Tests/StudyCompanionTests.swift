@@ -33,6 +33,32 @@ struct StudyCompanionTests {
         }
     }
 
+    @Test @MainActor func widgetKeepsLanguageOfNewCardsAndDecodesOldSnapshots() throws {
+        let legacy = Data("""
+            {"cards":[{"id":"00000000-0000-0000-0000-000000000001","japanese":"猫","reading":"ねこ","translation":"кошка"}]}
+            """.utf8)
+        let oldSnapshot = try JSONDecoder().decode(StudyWidgetSnapshot.self, from: legacy)
+        let now = Date()
+        #expect(oldSnapshot.filtered(to: .japanese).card(at: now)?.japanese == "猫")
+        #expect(oldSnapshot.filtered(to: .english).card(at: now) == nil)
+
+        let oldCard = try JSONDecoder().decode(Flashcard.self, from: JSONEncoder().encode(Flashcard(japanese: "猫", translation: "кошка")))
+        #expect(oldCard.studyLanguage == .japanese)
+        let hello = Flashcard(japanese: "hello", reading: "həˈloʊ", translation: "привет", language: .english)
+        let snapshot = StudyCompanion.widgetSnapshot([oldCard, hello], showsReading: true)
+        #expect(snapshot.filtered(to: .english).card(at: now)?.reading == "həˈloʊ")
+        #expect(snapshot.filtered(to: .japanese).card(at: now)?.id == oldCard.id)
+        #expect(PracticeFilter(language: .english).includes(hello))
+        #expect(!PracticeFilter(language: .english).includes(oldCard))
+        #expect(FlashcardQuiz.question(for: hello, vocabulary: [hello, oldCard]) == nil)
+        #expect(FlashcardPracticeMode.quiz.eligibleCards([hello], vocabulary: [hello, oldCard]).isEmpty)
+
+        let goodbye = Flashcard(japanese: "goodbye", translation: "до свидания", language: .english)
+        #expect(FlashcardPracticeMode.quiz.eligibleCards([hello, oldCard], vocabulary: [hello, goodbye, oldCard]) == [hello])
+        let quiz = try #require(FlashcardQuiz.question(for: hello, vocabulary: [hello, goodbye, oldCard]))
+        #expect(Set(quiz.choices.map(\.text)) == ["привет", "до свидания"])
+    }
+
     @Test func sharedSnapshotPreservesInkAndClearsOnVaultSwitch() throws {
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -167,7 +167,9 @@ struct FlashcardStudyView: View {
                     Text("Ваш ответ").font(.caption)
                     FlashcardFieldContent(text: "", drawing: responseDrawing, maxHeight: 90)
                 }
-                if !exercise.card.japanese.isEmpty { StrokeGuideButton(word: exercise.card.japanese, identifier: "answer-stroke-guide") }
+                if exercise.card.studyLanguage == .japanese && !exercise.card.japanese.isEmpty {
+                    StrokeGuideButton(word: exercise.card.japanese, identifier: "answer-stroke-guide")
+                }
                 details(exercise.card)
             }
         }
@@ -215,7 +217,7 @@ struct FlashcardStudyView: View {
 
     private func cardFace(_ exercise: FlashcardExercise, allowsUpwardSwipe: Bool) -> some View {
         VStack(spacing: 16) {
-            Label(exerciseTitle(exercise.mode), systemImage: questionIcon(for: exercise.mode))
+            Label(exerciseTitle(exercise), systemImage: questionIcon(for: exercise.mode))
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Group {
                 switch question {
@@ -281,7 +283,7 @@ struct FlashcardStudyView: View {
         } else if mode == .cards, exercise.mode != .recognition {
             PracticeAnswerInput(identifier: "study-ink-response", requiresInk: exercise.card.handwriting?.japanese != nil,
                                 tools: handwritingTools, input: $input, response: $response, drawing: $responseDrawing) {
-                TextField("Введите ответ по-японски", text: $response, axis: .vertical)
+                TextField(exercise.card.studyLanguage.responsePrompt, text: $response, axis: .vertical)
                     .lineLimit(1...3)
                     .textFieldStyle(.roundedBorder).font(.title3)
                     .multilineTextAlignment(.center).focused($responseFocused)
@@ -378,7 +380,9 @@ struct FlashcardStudyView: View {
                     if let region = card.sourceRegion { Text(studyRegionDescription(region)).font(.caption2) }
                 }
                 if let pitch = card.pitchAccent, !pitch.isEmpty { Label(pitch, systemImage: "waveform.path") }
-                if !card.japanese.isEmpty {
+                if card.studyLanguage == .english, let audio = card.pronunciationAudio {
+                    PronunciationAudioButton(audio: audio, store: store)
+                } else if card.studyLanguage == .japanese && !card.japanese.isEmpty {
                     PronunciationPracticePanel(card: card, store: store)
                     PronunciationReferencesMenu(term: card.japanese)
                 }
@@ -516,6 +520,7 @@ struct FlashcardStudyView: View {
             let current = Dictionary(mode.eligibleCards(store.practiceCards, vocabulary: practiceVocabulary).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             exercises = selectedExercises.compactMap { selected in
                 guard let card = current[selected.id],
+                      filter.language == nil || card.studyLanguage == filter.language,
                       promptStyle != .kana || FlashcardStudyPrompt.kana(for: card) != nil else { return nil }
                 return promptStyle.exercise(for: card)
             }
@@ -613,16 +618,16 @@ struct FlashcardStudyView: View {
         switch rating { case .forgot: .red; case .hard: .orange; case .remembered: Palette.accent }
     }
 
-    private func exerciseTitle(_ exerciseMode: FlashcardExerciseMode) -> LocalizedStringKey {
+    private func exerciseTitle(_ exercise: FlashcardExercise) -> LocalizedStringKey {
         switch question {
         case .translation: return "Выберите перевод"
         case .kana: return "Напишите слово каной"
         case .kanaTiles: return "Соберите слово из знаков"
         case nil: break
         }
-        switch exerciseMode {
+        switch exercise.mode {
         case .recognition: return "Вспомните значение"
-        case .production: return "Напишите по-японски"
+        case .production: return exercise.card.studyLanguage == .english ? "Напишите по-английски" : "Напишите по-японски"
         case .cloze: return "Заполните пропуск"
         }
     }

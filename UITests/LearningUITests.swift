@@ -1,6 +1,71 @@
 import XCTest
 
 @MainActor final class LearningUITests: XCTestCase {
+    func testEnglishCourseSurvivesLanguageSwitchAndFeedsDictionaryQuiz() {
+        let app = XCUIApplication()
+        app.launchEnvironment["YOHHAKU_TEST_VAULT"] = UUID().uuidString
+        app.launchArguments = ["--ui-testing", "--learning-fixture", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
+        app.launchAtWorkspaceMenu()
+        let today = app.buttons["open-today"]
+        XCTAssertTrue(today.waitForExistence(timeout: 15))
+        today.tap()
+        let courses = app.buttons["open-course"]
+        for _ in 0..<5 where !courses.isHittable { app.swipeUp() }
+        XCTAssertTrue(courses.isHittable)
+        courses.tap()
+
+        let languages = app.segmentedControls["course-language"]
+        XCTAssertTrue(languages.waitForExistence(timeout: 5))
+        languages.buttons["Английский"].tap()
+        let start = app.buttons["course-next-topic"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        let next = app.buttons["course-next"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        next.tap()
+        let prompt = app.staticTexts["course-prompt"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertEqual(prompt.label, "Hello!")
+        let closeLesson = app.navigationBars["Урок"].buttons["Закрыть"]
+        closeLesson.tap()
+        XCTAssertTrue(languages.waitForExistence(timeout: 5))
+        languages.buttons["Японский"].tap()
+        XCTAssertFalse(app.buttons["course-resume"].exists)
+        languages.buttons["Английский"].tap()
+        let resume = app.buttons["course-resume"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 5))
+        resume.tap()
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertEqual(prompt.label, "Hello!")
+        closeLesson.tap()
+        XCTAssertTrue(languages.waitForExistence(timeout: 5))
+        languages.buttons["Японский"].tap()
+
+        app.terminate()
+        app.launchAtWorkspaceMenu()
+        let library = app.buttons["open-flashcards"]
+        XCTAssertTrue(library.waitForExistence(timeout: 8))
+        library.tap()
+        let dictionary = app.segmentedControls["study-library-language"]
+        XCTAssertTrue(dictionary.waitForExistence(timeout: 5))
+        dictionary.buttons["Английский"].tap()
+        let sections = app.segmentedControls["study-library-section"]
+        sections.buttons["Все"].tap()
+        XCTAssertTrue(app.staticTexts["Nice to meet you."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["大きい"].exists)
+        let quiz = app.buttons["study-flashcards"]
+        XCTAssertTrue(quiz.isEnabled)
+        quiz.tap()
+        let quizMode = app.buttons["study-mode-quiz"]
+        XCTAssertTrue(quizMode.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["study-mode-kana"].exists)
+        quizMode.tap()
+        let startQuiz = app.buttons["study-start-selection"]
+        XCTAssertTrue(startQuiz.waitForExistence(timeout: 5))
+        startQuiz.tap()
+        XCTAssertTrue(app.buttons["quiz-choice-0"].waitForExistence(timeout: 5))
+    }
+
     private func openPractice(_ app: XCUIApplication) {
         XCTAssertTrue(app.buttons["open-today"].waitForExistence(timeout: 15))
         app.buttons["open-today"].tap()
@@ -52,7 +117,7 @@ import XCTest
     func testCourseTraceThenRecallAndResume() {
         let app = XCUIApplication()
         app.launchEnvironment["YOHHAKU_TEST_VAULT"] = UUID().uuidString
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = ["--ui-testing", "-course-language", "japanese", "-AppleLanguages", "(ru)", "-AppleLocale", "ru_RU"]
         app.launchAtWorkspaceMenu()
         func openCourse() {
             XCTAssertTrue(app.buttons["open-today"].waitForExistence(timeout: 15)); app.buttons["open-today"].tap()
@@ -78,7 +143,7 @@ import XCTest
     func testCourseTopicIncludesReadingWithOptionalTranslation() {
         let app = XCUIApplication()
         app.launchEnvironment["YOHHAKU_TEST_VAULT"] = UUID().uuidString
-        app.launchArguments = ["--ui-testing", "--course-topic-fixture"]
+        app.launchArguments = ["--ui-testing", "--course-topic-fixture", "-course-language", "japanese"]
         app.launchAtWorkspaceMenu()
         XCTAssertTrue(app.buttons["open-today"].waitForExistence(timeout: 15)); app.buttons["open-today"].tap()
         for _ in 0..<5 { if app.buttons["open-course"].isHittable { break }; app.swipeUp() }

@@ -57,7 +57,7 @@ struct DailyLessonStudyView: View {
     private func question(_ step: DailyLessonStep) -> some View {
         VStack(spacing: 16) {
             let quiz = step.card.phrasePractice?.question(for: step.card)
-            Text(quiz != nil ? "Выберите перевод фразы" : step.mode == .recognition ? "Вспомните значение" : step.mode == .production ? "Напишите по-японски" : "Заполните пропуск")
+            Text(quiz != nil ? "Выберите перевод фразы" : step.mode == .recognition ? "Вспомните значение" : step.mode == .production ? step.card.studyLanguage.responsePrompt : "Заполните пропуск")
                 .font(.caption).foregroundStyle(.secondary)
             FlashcardFieldContent(text: step.exercise.prompt, drawing: step.exercise.promptHandwriting, maxHeight: 150, japaneseSize: 34)
                 .font(.largeTitle).accessibilityIdentifier("study-prompt")
@@ -113,7 +113,7 @@ struct DailyLessonStudyView: View {
             } else if step.mode != .recognition {
                 PracticeAnswerInput(identifier: "study-ink-response", requiresInk: step.card.handwriting?.japanese != nil,
                                     tools: tools, input: $input, response: $response, drawing: $responseDrawing) {
-                    TextField("Введите ответ по-японски", text: $response, axis: .vertical)
+                    TextField(step.card.studyLanguage.responsePrompt, text: $response, axis: .vertical)
                         .focused($responseFocused).textFieldStyle(.roundedBorder).accessibilityIdentifier("study-response")
                 }
             }

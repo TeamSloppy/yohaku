@@ -26,16 +26,28 @@ struct FlashcardsView: View {
     @State private var strokeCard: Flashcard?
     @State private var cardToShare: Flashcard?
     @State private var section: StudyLibrarySection = .all
+    @State private var language: StudyLanguage?
     @State private var tracingAlphabet: KanaAlphabet?
     @State private var searchText = ""
 
     private var store: FlashcardStore { workspace.flashcards }
+    private var libraryCards: [Flashcard] {
+        store.cards.filter { language == nil || $0.studyLanguage == language }
+    }
+    private var mistakeCards: [Flashcard] {
+        store.mistakeCards.filter { language == nil || $0.studyLanguage == language }
+    }
+    private var newCardLanguage: StudyLanguage { language ?? .japanese }
+    private var hasJapaneseCards: Bool { libraryCards.contains { $0.studyLanguage == .japanese } }
+    private var practiceFilter: PracticeFilter {
+        .init(search: searchText, mistakesOnly: section == .mistakes, language: language)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
-            if showTable && !store.cards.isEmpty {
+            if showTable && hasJapaneseCards {
                 tableView
             } else {
                 listView
@@ -73,7 +85,7 @@ struct FlashcardsView: View {
         .sheet(isPresented: $showReminderSettings) { StudyReminderSettings() }
         .sheet(isPresented: $showMaterials) { StudyMaterialLibrarySheet(workspace: workspace) }
         .sheet(isPresented: $showGenerator) {
-            FlashcardGeneratorSheet(workspace: workspace)
+            FlashcardGeneratorSheet(workspace: workspace, initialLanguage: newCardLanguage)
         }
         .sheet(isPresented: $showPhotoImport) {
             PhotoVocabularyView(workspace: workspace) {
@@ -82,7 +94,7 @@ struct FlashcardsView: View {
             }
         }
         .fullScreenCover(isPresented: $showStudy) {
-            FlashcardStudyView(store: store, mode: .cards, previousOrder: $previousStudyOrder, filter: .init(search: searchText, mistakesOnly: section == .mistakes))
+            FlashcardStudyView(store: store, mode: .cards, previousOrder: $previousStudyOrder, filter: practiceFilter)
         }
         .fullScreenCover(item: $tracingAlphabet) { alphabet in
             KanaTracingView(alphabet: alphabet, onCompleted: workspace.learningProfile.recordKana)
@@ -104,7 +116,7 @@ struct FlashcardsView: View {
 
     private var listView: some View {
         List {
-            if searchText.isEmpty {
+            if searchText.isEmpty && language != .english {
                 Section {
                     kanaAssignments
                     let count = workspace.materials.records.filter { $0.disposition == .pending }.count
@@ -126,9 +138,11 @@ struct FlashcardsView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Palette.background)
             }
-            if store.cards.isEmpty {
+            if libraryCards.isEmpty {
                 ContentUnavailableView("Словарь пока пуст", systemImage: "character.book.closed",
-                    description: Text("Сфотографируйте страницу, выберите скриншот или добавьте слово вручную."))
+                    description: Text(language == .english
+                        ? "Добавьте английскую карточку или начните курс в разделе «Сегодня»."
+                        : "Сфотографируйте страницу, выберите скриншот или добавьте слово вручную."))
                     .listRowBackground(Palette.background)
                     .accessibilityIdentifier("flashcards-empty-state")
             } else {
@@ -144,7 +158,7 @@ struct FlashcardsView: View {
     }
 
     @ViewBuilder private var tableView: some View {
-        let cards = searchResults
+        let cards = searchResults.filter { $0.studyLanguage == .japanese }
         if cards.isEmpty {
             if searchText.isEmpty { emptyMistakes } else { noResults }
         } else {
@@ -187,12 +201,14 @@ struct FlashcardsView: View {
         return VStack(spacing: 10) {
             layout {
                 HStack(spacing: 10) {
-                    Button { showPhotoImport = true } label: {
-                        Label("По фото", systemImage: "camera.fill")
+                    if language != .english {
+                        Button { showPhotoImport = true } label: {
+                            Label("По фото", systemImage: "camera.fill")
+                        }
+                        .buttonStyle(VocabularyButtonStyle(color: .blue, filled: libraryCards.isEmpty))
+                        .accessibilityIdentifier("import-photo")
                     }
-                    .buttonStyle(VocabularyButtonStyle(color: .blue, filled: store.cards.isEmpty))
-                    .accessibilityIdentifier("import-photo")
-                    Button { editor = FlashcardDraft() } label: {
+                    Button { editor = FlashcardDraft(language: newCardLanguage) } label: {
                         Label("Вручную", systemImage: "plus")
                     }
                     .buttonStyle(VocabularyButtonStyle(color: Palette.accent, filled: false))
@@ -208,13 +224,13 @@ struct FlashcardsView: View {
                 }
                 .frame(minWidth: wide ? 330 : nil)
                 .lineLimit(1).minimumScaleFactor(0.78)
-                if !store.cards.isEmpty {
+                if !libraryCards.isEmpty {
                     Button { showStudy = true } label: {
                         ViewThatFits(in: .horizontal) {
                             HStack {
                                 Label("Практика", systemImage: "play.fill").fixedSize()
                                 Spacer(minLength: 10)
-                                Text("К повторению: \(store.dueCards.count)").font(.subheadline.bold()).fixedSize()
+                                Text("К повторению: \(store.dueCards.filter(practiceFilter.includes).count)").font(.subheadline.bold()).fixedSize()
                             }.padding(.horizontal, 10)
                             Label("Практика", systemImage: "play.fill")
                                 .lineLimit(1).minimumScaleFactor(0.78)
@@ -224,20 +240,28 @@ struct FlashcardsView: View {
                     .accessibilityIdentifier("study-flashcards")
                 }
             }
-            if !store.cards.isEmpty {
+            Picker("Язык словаря", selection: $language) {
+                Text("Все").tag(nil as StudyLanguage?)
+                ForEach(StudyLanguage.allCases) { Text($0.title).tag(Optional($0)) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("study-library-language")
+            if !libraryCards.isEmpty {
                 HStack(spacing: 12) {
                     Picker("Раздел", selection: $section) {
                         ForEach(StudyLibrarySection.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("study-library-section")
-                    Button { showTable.toggle() } label: {
-                        Label(showTable ? "Список" : "По кане", systemImage: showTable ? "list.bullet" : "tablecells")
-                            .font(.subheadline.bold()).padding(.horizontal, 12).frame(minHeight: 38)
-                            .background(Palette.accent.opacity(0.10), in: Capsule())
+                    if hasJapaneseCards {
+                        Button { showTable.toggle() } label: {
+                            Label(showTable ? "Список" : "По кане", systemImage: showTable ? "list.bullet" : "tablecells")
+                                .font(.subheadline.bold()).padding(.horizontal, 12).frame(minHeight: 38)
+                                .background(Palette.accent.opacity(0.10), in: Capsule())
+                        }
+                        .accessibilityLabel(showTable ? "Список" : "Таблица по кане")
+                        .accessibilityIdentifier("toggle-kana-table")
                     }
-                    .accessibilityLabel(showTable ? "Список" : "Таблица по кане")
-                    .accessibilityIdentifier("toggle-kana-table")
                 }
             }
         }
@@ -247,7 +271,7 @@ struct FlashcardsView: View {
     }
 
     private var searchResults: [Flashcard] {
-        let cards = section == .mistakes ? store.mistakeCards : store.cards.sorted { $0.createdAt > $1.createdAt }
+        let cards = section == .mistakes ? mistakeCards : libraryCards.sorted { $0.createdAt > $1.createdAt }
         return cards.filter { $0.matchesSearch(searchText) }
     }
 
@@ -266,12 +290,12 @@ struct FlashcardsView: View {
     @ViewBuilder private var sectionContent: some View {
         switch section {
         case .all:
-            cardRows(store.cards.sorted { $0.createdAt > $1.createdAt }, title: "Все выражения · \(store.cards.count)")
+            cardRows(libraryCards.sorted { $0.createdAt > $1.createdAt }, title: "Все выражения · \(libraryCards.count)")
         case .mistakes:
-            if store.mistakeCards.isEmpty {
+            if mistakeCards.isEmpty {
                 emptyMistakes
             } else {
-                cardRows(store.mistakeCards, title: "Требуют внимания · \(store.mistakeCards.count)")
+                cardRows(mistakeCards, title: "Требуют внимания · \(mistakeCards.count)")
             }
         }
     }
@@ -295,6 +319,9 @@ struct FlashcardsView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 FlashcardFieldContent(text: card.japanese, drawing: card.handwriting?.japanese, maxHeight: 64, japaneseSize: 20)
                                     .font(.title3.weight(.medium))
+                                if language == nil {
+                                    Text(card.studyLanguage.title).font(.caption2).foregroundStyle(.secondary)
+                                }
                                 if !visible.reading.isEmpty || visible.handwriting?.reading != nil {
                                     FlashcardFieldContent(text: visible.reading, drawing: visible.handwriting?.reading, maxHeight: 40, japaneseSize: 13)
                                         .font(.caption).foregroundStyle(.secondary)
@@ -324,7 +351,7 @@ struct FlashcardsView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("flashcard-row-\(card.id)")
-                    if !card.japanese.isEmpty {
+                    if card.studyLanguage == .japanese && !card.japanese.isEmpty {
                         StrokeGuideButton(word: card.japanese, iconOnly: true)
                             .background(Palette.accent.opacity(0.09), in: Circle())
                             .padding(.trailing, 10)
@@ -347,7 +374,7 @@ struct FlashcardsView: View {
 
     @ViewBuilder private func cardActions(_ card: Flashcard) -> some View {
         Button("Поделиться", systemImage: "square.and.arrow.up") { cardToShare = card }
-        if !card.japanese.isEmpty {
+        if card.studyLanguage == .japanese && !card.japanese.isEmpty {
             Button("Порядок штрихов", systemImage: "pencil.and.scribble") { strokeCard = card }
         }
         Button("Редактировать", systemImage: "pencil") { editor = FlashcardDraft(card: card) }
@@ -374,6 +401,7 @@ struct FlashcardsView: View {
 struct FlashcardDraft: Identifiable {
     let id = UUID()
     var cardID = UUID()
+    var language: StudyLanguage
     var japanese = ""
     var reading = ""
     var translation = ""
@@ -389,9 +417,11 @@ struct FlashcardDraft: Identifiable {
     var handwriting = FlashcardHandwriting()
     var original: Flashcard?
 
-    init(card: Flashcard? = nil, japanese: String = "", note: String = "", source: StudySource? = nil) {
+    init(card: Flashcard? = nil, japanese: String = "", note: String = "", source: StudySource? = nil,
+         language: StudyLanguage = .japanese) {
         original = card
         cardID = card?.id ?? UUID()
+        self.language = card?.studyLanguage ?? language
         self.japanese = card?.japanese ?? japanese
         reading = card?.reading ?? ""
         translation = card?.translation ?? ""
@@ -414,6 +444,7 @@ struct FlashcardDraft: Identifiable {
 
     func makeCard() -> Flashcard {
         var card = original ?? Flashcard(id: cardID, japanese: japanese, translation: translation)
+        card.language = language == .japanese ? nil : language
         card.japanese = japanese.trimmingCharacters(in: .whitespacesAndNewlines)
         card.reading = reading.trimmingCharacters(in: .whitespacesAndNewlines)
         card.translation = translation.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -477,6 +508,11 @@ struct FlashcardEditorSheet: View {
                     Text("После сохранения карточка сразу попадёт в общий пул изучения.")
                 }
                 Section("Словарная карточка") {
+                    Picker("Язык карточки", selection: $editor.language) {
+                        ForEach(StudyLanguage.allCases) { Text($0.title).tag($0) }
+                    }
+                    .accessibilityIdentifier("flashcard-language")
+                    .disabled(editor.original?.courseItemID != nil || editor.original?.phrasePractice != nil)
                     if handwritingInput {
                         FlashcardHandwritingField(title: "Слово", identifier: "flashcard-ink-japanese", drawing: $editor.handwriting.japanese, tools: handwritingTools, pattern: handwritingPaper)
                         FlashcardHandwritingField(title: "Транскрипция", identifier: "flashcard-ink-reading", drawing: $editor.handwriting.reading, tools: handwritingTools, pattern: handwritingPaper)
@@ -484,7 +520,7 @@ struct FlashcardEditorSheet: View {
                         Text("Пишите Apple Pencil или пальцем. Слово и перевод обязательны.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        TextField("Иероглиф, слово или фраза", text: $editor.japanese, axis: .vertical)
+                        TextField(editor.language == .english ? "Слово или фраза" : "Иероглиф, слово или фраза", text: $editor.japanese, axis: .vertical)
                             .accessibilityIdentifier("flashcard-japanese")
                         TextField("Транскрипция / чтение", text: $editor.reading)
                             .accessibilityIdentifier("flashcard-reading")
@@ -497,10 +533,14 @@ struct FlashcardEditorSheet: View {
                     TextField("Подсказка (необязательно)", text: $editor.note, axis: .vertical)
                 }
                 Section("Произношение") {
-                    TextField("Pitch accent, например 0 (平板)", text: $editor.pitchAccent)
-                        .accessibilityIdentifier("flashcard-pitch-accent")
+                    if editor.language == .japanese {
+                        TextField("Pitch accent, например 0 (平板)", text: $editor.pitchAccent)
+                            .accessibilityIdentifier("flashcard-pitch-accent")
+                    }
                     Picker("Тип записи", selection: $audioSource) {
-                        ForEach(FlashcardAudioSource.allCases, id: \.self) { source in
+                        ForEach(FlashcardAudioSource.allCases.filter {
+                            editor.language == .japanese || $0 == .sourceClip || $0 == .nativeSpeaker || $0 == audioSource
+                        }, id: \.self) { source in
                             Text(source.title).tag(source)
                         }
                     }
@@ -519,8 +559,10 @@ struct FlashcardEditorSheet: View {
                         }
                     }
 
-                    PronunciationReferencesMenu(term: editor.japanese)
-                        .disabled(editor.japanese.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if editor.language == .japanese {
+                        PronunciationReferencesMenu(term: editor.japanese)
+                            .disabled(editor.japanese.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
 
                     Text("Добавляйте фрагмент исходного материала или проверенную запись носителя. Синтетическая речь не используется как эталон.")
                         .font(.caption)
@@ -549,8 +591,10 @@ struct FlashcardEditorSheet: View {
             .navigationTitle(editor.original == nil ? "Добавить в изучение" : "Редактировать")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    StrokeGuideButton(word: editor.japanese, iconOnly: true, beforeOpen: handwritingTools.hide)
+                if editor.language == .japanese {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        StrokeGuideButton(word: editor.japanese, iconOnly: true, beforeOpen: handwritingTools.hide)
+                    }
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Отмена") { dismiss() }.disabled(saving)
@@ -582,7 +626,8 @@ struct FlashcardEditorSheet: View {
                 }
             }
             .onAppear {
-                handwritingInput = !editor.handwriting.isEmpty || (editor.original == nil && editor.japanese.isEmpty)
+                handwritingInput = !editor.handwriting.isEmpty ||
+                    (editor.language == .japanese && editor.original == nil && editor.japanese.isEmpty)
                 if let source = editor.pronunciationAudio?.source { audioSource = source }
             }
             .interactiveDismissDisabled(saving)
@@ -643,6 +688,7 @@ private struct StudyPreviewRow: Identifiable {
 struct FlashcardGeneratorSheet: View {
     @Bindable var workspace: WorkspaceModel
     var source: StudySourceSnapshot? = nil
+    @State private var language: StudyLanguage
     @Environment(\.dismiss) private var dismiss
     @State private var inspectingSourceImage = false
     @State private var transcription = ""
@@ -662,6 +708,12 @@ struct FlashcardGeneratorSheet: View {
     @State private var previewRows: [StudyPreviewRow] = []
     @State private var selected = Set<UUID>()
     @State private var error: String?
+
+    init(workspace: WorkspaceModel, source: StudySourceSnapshot? = nil, initialLanguage: StudyLanguage = .japanese) {
+        self.workspace = workspace
+        self.source = source
+        _language = State(initialValue: initialLanguage)
+    }
 
     var body: some View {
         NavigationStack {
@@ -737,7 +789,8 @@ struct FlashcardGeneratorSheet: View {
                             saving = true
                             let acceptedCards = previewRows.filter { selected.contains($0.id) }.map { item in
                                 let card = item.card
-                                return Flashcard(japanese: card.japanese, reading: card.reading, translation: card.translation, example: card.example, note: card.note)
+                                return Flashcard(japanese: card.japanese, reading: card.reading, translation: card.translation,
+                                                 example: card.example, note: card.note, language: language == .japanese ? nil : language)
                             }
                             Task {
                                 if await workspace.flashcards.add(acceptedCards) { dismiss() }
@@ -808,7 +861,12 @@ struct FlashcardGeneratorSheet: View {
     private var topicControls: some View {
         let range = 3...min(20, workspace.agent.configuration.topicCardLimit)
         let count = Binding(get: { min(self.count, range.upperBound) }, set: { self.count = $0 })
+        let appleWithoutRussian = workspace.agent.configuration.provider == .apple && !workspace.agent.appleModelRespondsInRussian
         return Section("Тема") {
+            Picker("Язык карточек", selection: $language) {
+                ForEach(StudyLanguage.allCases) { Text($0.title).tag($0) }
+            }
+            .onChange(of: language) { _, _ in previewRows = []; selected = []; error = nil }
             Text(workspace.agent.configuration.runsOnDevice ? "Тема обрабатывается на устройстве." : "Тема будет отправлена выбранной модели на сервере.")
                 .font(.caption).foregroundStyle(.secondary)
             TextField("Например: еда в ресторане", text: $topic, axis: .vertical)
@@ -816,8 +874,11 @@ struct FlashcardGeneratorSheet: View {
                 .accessibilityIdentifier("flashcard-topic")
                 .onChange(of: topic) { _, _ in previewRows = []; selected = []; error = nil }
             Stepper("Количество: \(count.wrappedValue)", value: count, in: range)
-            if workspace.agent.configuration.provider == .apple, !workspace.agent.appleModelRespondsInRussian {
-                Text("Тема на японском или английском. Перевод карточек будет на английском.").font(.caption).foregroundStyle(.secondary)
+            if appleWithoutRussian {
+                Text(language == .english
+                     ? "Для перевода на русский выберите модель с поддержкой русского языка."
+                     : "Тема на японском или английском. Перевод карточек будет на английском.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Button {
                 generation = Task { await generate() }
@@ -826,7 +887,8 @@ struct FlashcardGeneratorSheet: View {
                 else { Label("Создать карточки", systemImage: "sparkles").frame(maxWidth: .infinity) }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspace.agent.running)
+            .disabled(topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspace.agent.running ||
+                      (language == .english && appleWithoutRussian))
             .accessibilityIdentifier("request-flashcards")
         }.disabled(saving || workspace.agent.running)
     }
@@ -855,7 +917,7 @@ struct FlashcardGeneratorSheet: View {
         previewRows = []
         selected = []
         do {
-            let cards = try await workspace.agent.generateFlashcards(topic: topic, count: count)
+            let cards = try await workspace.agent.generateFlashcards(topic: topic, count: count, learningEnglish: language == .english)
             try Task.checkCancellation()
             previewRows = cards.map { StudyPreviewRow(card: $0) }
             selected = Set(previewRows.map(\.id))

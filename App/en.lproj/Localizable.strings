@@ -527,12 +527,19 @@
 "Прописи" = "Workbook";
 "Назад" = "Back";
 "Дальше" = "Next";
-"Время для японского" = "Time for Japanese";
+"Время учиться" = "Time to study";
 "Личное занятие из ваших записей." = "A lesson drawn from your notes.";
-"Курс японского" = "Japanese course";
+"Курсы" = "Courses";
+"Язык курса" = "Course language";
+"Английский с нуля · основы A1" = "Beginner English · A1 essentials";
+"Язык словаря" = "Dictionary language";
+"Язык карточки" = "Card language";
+"Язык карточек" = "Card language";
+"Напишите по-японски" = "Write in Japanese";
+"Напишите по-английски" = "Write in English";
+"Введите перевод на русский" = "Enter the Russian translation";
 "Ещё попрактиковаться" = "More practice";
 "Понемногу, каждый день." = "A little every day.";
-
 
 /* Offline preparation and notebook controls */
 "Можно заниматься без сети" = "Ready to study offline";

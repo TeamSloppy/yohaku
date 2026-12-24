@@ -3,26 +3,33 @@ import WidgetKit
 
 struct WordEntry: TimelineEntry {
     let date: Date
+    let language: StudyLanguage
     let card: StudyWidgetCard?
 }
 
-struct WordsProvider: TimelineProvider {
-    func placeholder(in context: Context) -> WordEntry { Self.sample }
+struct WordsProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> WordEntry { sample(for: .japanese) }
 
-    func getSnapshot(in context: Context, completion: @escaping (WordEntry) -> Void) {
-        completion(context.isPreview ? Self.sample : WordEntry(date: Date(), card: StudyWidgetStorage.load().card(at: Date())))
+    func snapshot(for configuration: WordsConfiguration, in context: Context) async -> WordEntry {
+        let language = configuration.language, now = Date()
+        if context.isPreview { return sample(for: language) }
+        let snapshot = StudyWidgetStorage.load().filtered(to: language)
+        return WordEntry(date: now, language: language, card: snapshot.card(at: now))
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<WordEntry>) -> Void) {
-        let snapshot = StudyWidgetStorage.load()
+    func timeline(for configuration: WordsConfiguration, in context: Context) async -> Timeline<WordEntry> {
+        let language = configuration.language
+        let snapshot = StudyWidgetStorage.load().filtered(to: language)
         let entries = StudyWidgetSnapshot.entryDates(from: Date()).map {
-            WordEntry(date: $0, card: snapshot.card(at: $0))
+            WordEntry(date: $0, language: language, card: snapshot.card(at: $0))
         }
-        completion(Timeline(entries: entries, policy: .atEnd))
+        return Timeline(entries: entries, policy: .atEnd)
     }
 
-    static var sample: WordEntry {
-        WordEntry(date: Date(), card: StudyWidgetCard(id: UUID(), japanese: "余白", reading: "", translation: "свободное пространство"))
+    private func sample(for language: StudyLanguage) -> WordEntry {
+        let card = StudyWidgetCard(id: UUID(), japanese: language == .japanese ? "余白" : "space",
+                                   reading: "", translation: "свободное пространство")
+        return WordEntry(date: Date(), language: language, card: card)
     }
 }
 
@@ -34,15 +41,22 @@ struct WordWidgetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Yohaku", systemImage: "rectangle.on.rectangle")
+                Label(entry.language.title, systemImage: "rectangle.on.rectangle")
                     .font(.caption.weight(.semibold)).foregroundStyle(accent)
                 Spacer()
                 Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.secondary)
             }
             if let card = entry.card {
+                let wordSize: CGFloat = switch (entry.language, family == .systemSmall) {
+                case (.japanese, true): 30
+                case (.japanese, false): 36
+                case (.english, true): 22
+                case (.english, false): 28
+                }
                 Spacer(minLength: 0)
-                field(card.japanese, image: card.japaneseImage, height: family == .systemSmall ? 45 : 55, size: family == .systemSmall ? 30 : 36)
-                    .font(.system(size: family == .systemSmall ? 30 : 36, weight: .medium, design: .serif))
+                field(card.japanese, image: card.japaneseImage, height: family == .systemSmall ? 45 : 55, size: wordSize)
+                    .font(.system(size: wordSize, weight: .medium, design: .serif))
+                    .layoutPriority(1)
                 if !card.reading.isEmpty || card.readingImage != nil {
                     field(card.reading, image: card.readingImage, height: 24, size: 13)
                         .font(.caption).foregroundStyle(.secondary)
@@ -52,8 +66,8 @@ struct WordWidgetView: View {
                 Spacer(minLength: 0)
             } else {
                 Spacer(minLength: 0)
-                Text("Слова под рукой").font(.headline)
-                Text("Добавьте карточки в Yohaku — здесь появится слово на каждый час.")
+                Text("Словарь пока пуст").font(.headline)
+                Text("Добавьте карточки на этом языке в Yohaku.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
@@ -79,11 +93,11 @@ struct WordWidgetView: View {
 
 @main struct YohakuWordsWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: StudyWidgetStorage.kind, provider: WordsProvider()) { entry in
+        AppIntentConfiguration(kind: StudyWidgetStorage.kind, intent: WordsConfiguration.self, provider: WordsProvider()) { entry in
             WordWidgetView(entry: entry)
         }
         .configurationDisplayName("Слово на час")
-        .description("Слово и перевод из ваших карточек. Новое слово каждый час.")
+        .description("Слово и перевод из выбранного словаря. Новое слово каждый час.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

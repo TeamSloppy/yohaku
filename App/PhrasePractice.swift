@@ -11,7 +11,7 @@ struct PhrasePractice: Codable, Equatable, Sendable {
 
     var signature: String { words.map { $0.id.uuidString }.joined(separator: "/") + "|" + FlashcardAnswer.normalized(answer) }
     static func isKnown(_ card: Flashcard) -> Bool {
-        card.phrasePractice == nil && card.successfulReviews >= 2 && card.lastRating == .remembered &&
+        card.studyLanguage == .japanese && card.phrasePractice == nil && card.successfulReviews >= 2 && card.lastRating == .remembered &&
         !card.japanese.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && card.japanese.count <= 80 &&
         !card.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && card.translation.count <= 240 && card.reading.count <= 240
     }

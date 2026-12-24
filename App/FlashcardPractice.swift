@@ -26,14 +26,14 @@ enum FlashcardPracticeMode: String, CaseIterable, Identifiable {
         guard self == .quiz || self == .guided else {
             return cards.filter { canPractice($0, vocabulary: vocabulary) }
         }
-        var translations = Set<String>()
-        var byWord = [String: Set<String>]()
+        var translations = [StudyLanguage: Set<String>]()
+        var byWord = [StudyLanguage: [String: Set<String>]]()
         for item in vocabulary {
             let word = FlashcardAnswer.normalized(item.japanese)
             let answer = FlashcardAnswer.normalized(item.translation)
             guard !word.isEmpty, !answer.isEmpty else { continue }
-            translations.insert(answer)
-            byWord[word, default: []].insert(answer)
+            translations[item.studyLanguage, default: []].insert(answer)
+            byWord[item.studyLanguage, default: [:]][word, default: []].insert(answer)
         }
         return cards.filter { card in
             if self == .guided && FlashcardKanaQuestion(card: card) != nil { return true }
@@ -41,9 +41,10 @@ enum FlashcardPracticeMode: String, CaseIterable, Identifiable {
             let word = FlashcardAnswer.normalized(card.japanese)
             let answer = FlashcardAnswer.normalized(card.translation)
             guard !word.isEmpty, !answer.isEmpty else { return false }
-            let known = byWord[word] ?? []
-            let extra = translations.contains(answer) && !known.contains(answer) ? 1 : 0
-            return translations.count > known.count + extra
+            let known = byWord[card.studyLanguage]?[word] ?? []
+            let answers = translations[card.studyLanguage] ?? []
+            let extra = answers.contains(answer) && !known.contains(answer) ? 1 : 0
+            return answers.count > known.count + extra
         }
     }
 
@@ -91,7 +92,8 @@ enum FlashcardStudyPrompt: String, CaseIterable, Identifiable {
 
     /// A missing kana reading must never silently reveal romaji or a translation.
     static func kana(for card: Flashcard) -> String? {
-        FlashcardAnswer.kanaText(card.japanese) ?? FlashcardAnswer.kanaText(card.reading)
+        guard card.studyLanguage == .japanese else { return nil }
+        return FlashcardAnswer.kanaText(card.japanese) ?? FlashcardAnswer.kanaText(card.reading)
     }
 }
 
@@ -99,9 +101,10 @@ struct PracticeFilter: Equatable {
     var sourcePath: String?
     var search = ""
     var mistakesOnly = false
+    var language: StudyLanguage?
 
     func includes(_ card: Flashcard) -> Bool {
-        (sourcePath == nil || card.sourcePath == sourcePath) &&
+        (language == nil || card.studyLanguage == language) && (sourcePath == nil || card.sourcePath == sourcePath) &&
         (!mistakesOnly || card.hasMistakes) && (search.isEmpty || card.matchesSearch(search))
     }
 }
@@ -161,9 +164,29 @@ enum FlashcardAnswer {
     }
 
     static func matches(_ response: String, card: Flashcard) -> Bool {
+        if card.studyLanguage == .english { return matchesEnglishExpression(response, expected: card.japanese) }
         let answer = normalized(response)
         return !answer.isEmpty && (answer == normalized(card.japanese) ||
             (!card.reading.isEmpty && answer == normalized(card.reading)))
+    }
+
+    static func matchesEnglishExpression(_ response: String, expected: String) -> Bool {
+        func words(_ value: String) -> String {
+            let contractions = [
+                "i'm": "i am", "you're": "you are", "we're": "we are", "it's": "it is",
+                "i'd": "i would", "i'll": "i will", "don't": "do not"
+            ]
+            return normalized(value)
+                .replacingOccurrences(of: "’", with: "'")
+                .replacingOccurrences(of: "ё", with: "е")
+                .replacingOccurrences(of: ",", with: " ")
+                .trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
+                .split(whereSeparator: \.isWhitespace)
+                .map { contractions[String($0)] ?? String($0) }
+                .joined(separator: " ")
+        }
+        let answer = words(response)
+        return !answer.isEmpty && answer == words(expected)
     }
 
     static func kanaText(_ response: String) -> String? {
@@ -257,6 +280,7 @@ enum FlashcardQuiz {
 
     private static func distractors(for card: Flashcard, vocabulary: [Flashcard]) -> [String] {
         let word = FlashcardAnswer.normalized(card.japanese)
+        let vocabulary = vocabulary.filter { $0.studyLanguage == card.studyLanguage }
         // Another known translation of the same word is also a valid answer,
         // even when that translation appears on a different vocabulary entry.
         var seen = Set(vocabulary.filter { FlashcardAnswer.normalized($0.japanese) == word }

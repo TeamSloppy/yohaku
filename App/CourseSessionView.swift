@@ -3,6 +3,7 @@ import SwiftUI
 struct CourseSessionView: View {
     @Bindable var workspace: WorkspaceModel
     let context: UUID
+    let language: StudyLanguage
     @Environment(\.dismiss) private var dismiss
     @State private var response = ""
     @State private var accepted: [[KanaPoint]] = []
@@ -14,7 +15,7 @@ struct CourseSessionView: View {
     @State private var notice: String?
     @State private var evaluation: FlashcardRating?
     @State private var readingRevealed = false
-    private var session: LearningSession? { workspace.learning.state.courseSession }
+    private var session: LearningSession? { workspace.learning.state[session: language] }
     private var current: Bool { workspace.dailyLessonContext == context && workspace.dailyLessonVaultReady }
     var body: some View {
         NavigationStack {
@@ -57,7 +58,9 @@ struct CourseSessionView: View {
             if task.glyph == nil { StudyReadingHint(card: step.card).id(step.id) }
             else { Text(step.card.reading).font(.title) }
             Text(step.card.translation)
-            if !checkpoint { StrokeGuideButton(word: step.card.japanese, glyph: task.glyph) }
+            if language == .japanese && !checkpoint {
+                StrokeGuideButton(word: step.card.japanese, glyph: task.glyph)
+            }
             Text(task.glyph == nil ? "Прочитайте слово и запомните значение." : "Посмотрите на форму. Далее — обводка, затем письмо по памяти.")
             Button("Продолжить") { submit(step, .remembered) }.buttonStyle(.borderedProminent).accessibilityIdentifier("course-next")
         case .trace, .recall:
@@ -87,17 +90,24 @@ struct CourseSessionView: View {
                 Button("Не помню") { submit(step, .forgot) }.accessibilityIdentifier("course-forgot")
             }
         case .recognition, .production:
-            StudyTypography.label(task.phase == .recognition ? step.card.japanese : step.card.translation, size: 34).font(.largeTitle).accessibilityIdentifier("course-prompt")
-            Text(task.phase == .recognition ? (task.glyph?.alphabet == nil ? "Введите изученное чтение каной" : "Введите звучание в ромадзи") : "Напишите изученное выражение по-японски")
+            let recognition = task.phase == .recognition
+            let prompt = recognition ? step.card.japanese : step.card.translation
+            let expected = recognition ? (language == .english ? step.card.translation : step.card.reading) : step.card.japanese
+            StudyTypography.label(prompt, size: 34).font(.largeTitle).accessibilityIdentifier("course-prompt")
+            Text(answerPrompt(task))
             TextField("Ответ", text: $response).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
                 .autocorrectionDisabled().disabled(evaluation != nil).accessibilityIdentifier("course-response")
             if let evaluation {
-                Text(evaluation == .remembered ? "Верно" : "Правильный ответ: " + (task.phase == .recognition ? step.card.reading : step.card.japanese))
+                Text(evaluation == .remembered ? "Верно" : "Правильный ответ: " + expected)
                 Button("Далее") { submit(step, evaluation) }.buttonStyle(.borderedProminent).accessibilityIdentifier("course-answer-next")
             } else { Button("Ответить") {
-                let expected = task.phase == .recognition ? step.card.reading : step.card.japanese
-                let answers = [expected] + (task.phase == .recognition ? task.readingAlternatives ?? [] : [])
-                let rating: FlashcardRating = answers.contains { CourseAnswer.matches(response, expected: $0, reading: task.phase == .recognition) } ? .remembered : .forgot
+                let alternatives = language == .english ? task.meaningAlternatives : task.readingAlternatives
+                let answers = [expected] + (recognition ? alternatives ?? [] : [])
+                let correct = answers.contains { answer in
+                    if language == .english { return FlashcardAnswer.matchesEnglishExpression(response, expected: answer) }
+                    return CourseAnswer.matches(response, expected: answer, reading: recognition)
+                }
+                let rating: FlashcardRating = correct ? .remembered : .forgot
                 if checkpoint { submit(step, rating) } else { evaluation = rating }
             }.buttonStyle(.borderedProminent).disabled(response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("course-answer")
             }
@@ -109,14 +119,20 @@ struct CourseSessionView: View {
             Button("Прочитано") { submit(step, .remembered) }.buttonStyle(.borderedProminent).accessibilityIdentifier("course-reading-next")
         }
     }
+    private func answerPrompt(_ task: CourseTask) -> String {
+        guard task.phase == .recognition else { return language.responsePrompt }
+        if language == .english { return "Введите перевод на русский" }
+        return task.glyph?.alphabet == nil ? "Введите изученное чтение каной" : "Введите звучание в ромадзи"
+    }
+
     private func title(_ skill: CourseSkill) -> String {
-        switch skill { case .reading: "Чтение"; case .writing: "Письмо"; case .usage: "Применение" }
+        switch skill { case .reading: language == .english ? "Понимание" : "Чтение"; case .writing: "Письмо"; case .usage: "Применение" }
     }
     private func persistWritingFailure(_ step: LearningStep) {
         guard let session else { return }
         busy = true
         Task { @MainActor in
-            do { try await workspace.learning.flagCourseFailure(sessionID: session.id, stepID: step.id, ifCurrent: { current }) }
+            do { try await workspace.learning.flagCourseFailure(sessionID: session.id, stepID: step.id, language: language, ifCurrent: { current }) }
             catch { if current { notice = error.localizedDescription } }
             if current { busy = false }
         }
@@ -125,7 +141,8 @@ struct CourseSessionView: View {
         guard current, !busy, let session else { return }
         busy = true; notice = nil
         Task { @MainActor in
-            do { try await workspace.learning.answerCourse(sessionID: session.id, stepID: step.id, rating: rating, response: response, ifCurrent: { current }) }
+            do { try await workspace.learning.answerCourse(sessionID: session.id, stepID: step.id, rating: rating,
+                                                          response: response, language: language, ifCurrent: { current }) }
             catch { if current { notice = error.localizedDescription } }
             if current { busy = false }
         }

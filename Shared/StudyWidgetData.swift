@@ -1,5 +1,24 @@
 import Foundation
 
+enum StudyLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
+    case japanese, english
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .japanese: String(localized: "Японский")
+        case .english: String(localized: "Английский")
+        }
+    }
+
+    var responsePrompt: String {
+        switch self {
+        case .japanese: String(localized: "Напишите по-японски")
+        case .english: String(localized: "Напишите по-английски")
+        }
+    }
+}
+
 /// A read-only projection: the widget never opens or modifies the user's vault.
 struct StudyWidgetCard: Codable, Equatable, Identifiable, Sendable {
     var id: UUID
@@ -9,12 +28,18 @@ struct StudyWidgetCard: Codable, Equatable, Identifiable, Sendable {
     var japaneseImage: Data?
     var readingImage: Data?
     var translationImage: Data?
+    // Missing language in existing snapshots means Japanese.
+    var language: StudyLanguage?
 }
 
 struct StudyWidgetSnapshot: Codable, Equatable, Sendable {
     var cards: [StudyWidgetCard] = []
     // Snapshots from versions before the preference default to hidden.
     var showsReading: Bool? = nil
+
+    func filtered(to language: StudyLanguage) -> Self {
+        Self(cards: cards.filter { ($0.language ?? .japanese) == language }, showsReading: showsReading)
+    }
 
     func card(at date: Date) -> StudyWidgetCard? {
         guard !cards.isEmpty else { return nil }

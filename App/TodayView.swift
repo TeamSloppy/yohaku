@@ -167,7 +167,7 @@ struct TodayView: View {
 
     private var readyLesson: some View {
         TodayPanel {
-            heading("Время для японского")
+            heading("Время учиться")
             HStack {
                 Text("Время занятия").font(.subheadline.bold())
                 Spacer()
@@ -299,7 +299,7 @@ struct TodayView: View {
 
     @ViewBuilder private var practiceLinks: some View {
         Button { showCourse = true } label: {
-            StudyTile(title: String(localized: "Курс японского"), subtitle: String(localized: "Учиться по темам"),
+            StudyTile(title: String(localized: "Курсы"), subtitle: String(localized: "Учиться по темам"),
                       symbol: "graduationcap.fill", tint: .purple)
         }.accessibilityIdentifier("open-course")
         Button { showExtra = true } label: {

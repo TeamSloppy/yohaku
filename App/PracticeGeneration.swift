@@ -5,7 +5,7 @@ enum PracticeGeneration {
     static func words(_ cards: [Flashcard], trained: Set<String> = []) -> [PhraseWord] {
         var seen = Set<String>()
         return cards.filter {
-            ($0.reviewCount > 0 || $0.courseItemID.map(trained.contains) == true) &&
+            $0.studyLanguage == .japanese && ($0.reviewCount > 0 || $0.courseItemID.map(trained.contains) == true) &&
             ($0.courseItemID == nil || $0.courseItemID!.hasPrefix("word:")) &&
             $0.phrasePractice == nil && !$0.japanese.isEmpty && !$0.translation.isEmpty &&
             $0.japanese.count <= 80 && $0.translation.count <= 240 && seen.insert($0.japanese).inserted
@@ -17,7 +17,7 @@ enum PracticeGeneration {
         if let course, let modules = try? CourseCatalog.load() {
             result.formUnion(modules.filter { course.completed.contains($0.id) }.flatMap(\.particles))
         }
-        for card in cards where card.reviewCount > 0 {
+        for card in cards where card.studyLanguage == .japanese && card.reviewCount > 0 {
             guard let phrase = card.phrasePractice else { continue }
             var remaining = phrase.prompt
             for word in phrase.words { remaining = remaining.replacingOccurrences(of: word.japanese, with: "") }

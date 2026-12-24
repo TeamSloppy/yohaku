@@ -87,24 +87,26 @@ struct LearningSnapshot: Sendable {
     func startCourse(_ module: CourseModule, checkpoint: Bool, duration: DailyLessonDuration,
                      modules: [CourseModule], ifCurrent: @escaping @MainActor () -> Bool) async throws {
         try await change(ifCurrent: ifCurrent) { state in
-            guard state.courseSession?.isComplete != false else { return }
-            let progress = state.course ?? CourseProgress()
+            let language = module.language
+            guard state[session: language]?.isComplete != false else { return }
+            let progress = state[progress: language] ?? CourseProgress()
             guard CourseCatalog.unlocked(module.id, modules: modules, progress: progress) else { throw StudyImportError.unavailable }
             let steps = CourseCatalog.steps(module, checkpoint: checkpoint, progress: progress, duration: duration)
             state.schemaVersion = 2
-            state.courseSession = LearningSession(duration: checkpoint ? .long : duration, steps: steps,
+            state[session: language] = LearningSession(duration: checkpoint ? .long : duration, steps: steps,
                 course: .init(moduleID: module.id, catalogVersion: CourseCatalog.version, checkpoint: checkpoint))
         }
     }
     func answerCourse(sessionID: UUID, stepID: UUID, rating: FlashcardRating, response: String,
-                      now: Date = Date(), ifCurrent: @escaping @MainActor () -> Bool) async throws {
+                      language: StudyLanguage = .japanese, now: Date = Date(),
+                      ifCurrent: @escaping @MainActor () -> Bool) async throws {
         try await change(ifCurrent: ifCurrent) { state in
-            guard var session = state.courseSession, session.id == sessionID else { throw DailyLessonError.staleStep }
+            guard var session = state[session: language], session.id == sessionID else { throw DailyLessonError.staleStep }
             if session.answers.contains(where: { $0.stepID == stepID }) { return }
             guard let step = session.current, step.id == stepID, let task = step.courseTask else { throw DailyLessonError.staleStep }
             let rating: FlashcardRating = session.failedStepIDs?.contains(stepID) == true ? .forgot : rating
             session.answers.append(.init(stepID: stepID, rating: rating, response: String(response.prefix(2000))))
-            var progress = state.course ?? CourseProgress()
+            var progress = state[progress: language] ?? CourseProgress()
             if rating == .forgot { progress.mistakes.insert(task.itemID) }
             else if task.phase != .explanation && task.phase != .trace { progress.mistakes.remove(task.itemID) }
             if session.course?.checkpoint == false, rating == .remembered,
@@ -131,14 +133,16 @@ struct LearningSnapshot: Sendable {
                     }
                 }
             }
-            state.course = progress; state.courseSession = session
+            state[progress: language] = progress
+            state[session: language] = session
         }
     }
-    func flagCourseFailure(sessionID: UUID, stepID: UUID, ifCurrent: @escaping @MainActor () -> Bool) async throws {
+    func flagCourseFailure(sessionID: UUID, stepID: UUID, language: StudyLanguage = .japanese,
+                           ifCurrent: @escaping @MainActor () -> Bool) async throws {
         try await change(ifCurrent: ifCurrent) { state in
-            guard var session = state.courseSession, session.id == sessionID, session.current?.id == stepID else { throw DailyLessonError.staleStep }
+            guard var session = state[session: language], session.id == sessionID, session.current?.id == stepID else { throw DailyLessonError.staleStep }
             var failed = session.failedStepIDs ?? []; failed.insert(stepID); session.failedStepIDs = failed
-            state.courseSession = session
+            state[session: language] = session
         }
     }
 }

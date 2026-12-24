@@ -116,7 +116,7 @@ struct ExtraPracticeView: View {
                     }
                 }
             } else if step.available(in: workspace.flashcards.cards) {
-                Text(step.mode == .recognition ? "Вспомните значение" : "Напишите по-японски").font(.caption)
+                Text(step.mode == .recognition ? "Вспомните значение" : step.card.studyLanguage.responsePrompt).font(.caption)
                 FlashcardFieldContent(text: step.exercise.prompt, drawing: step.exercise.promptHandwriting, japaneseSize: 34).font(.largeTitle)
                     .accessibilityIdentifier("extra-prompt")
                 if revealed {
@@ -136,7 +136,8 @@ struct ExtraPracticeView: View {
                     if step.mode != .recognition {
                         PracticeAnswerInput(identifier: "extra-ink-response", requiresInk: step.card.handwriting?.japanese != nil,
                                             tools: tools, input: $input, response: $response, drawing: $responseDrawing) {
-                            TextField("Ответ по-японски", text: $response).textFieldStyle(.roundedBorder).accessibilityIdentifier("extra-response")
+                            TextField(step.card.studyLanguage.responsePrompt, text: $response)
+                                .textFieldStyle(.roundedBorder).accessibilityIdentifier("extra-response")
                         }
                     }
                     Button("Показать ответ") { tools.hide(); revealed = true }.buttonStyle(.borderedProminent).accessibilityIdentifier("extra-reveal")
@@ -166,7 +167,7 @@ struct ExtraPracticeView: View {
         guard current, !generating, !saving, !workspace.agent.running else { return }
         refresh()
         let base = preview, cards = base.map(\.card), words = PracticeGeneration.words(cards, trained: store.state.course?.trained ?? [])
-        guard words.count >= 2 else { notice = "Для новых фраз нужны два изученных слова с текстом. Рукописные карточки доступны в готовой практике."; return }
+        guard words.count >= 2 else { notice = "Для новых фраз нужны два изученных японских слова. Готовые упражнения доступны для обоих языков."; return }
         let id = UUID(), configuration = workspace.agent.configuration, duration = workspace.dailyLessonDuration
         generationID = id; generating = true; notice = nil
         generation = Task { @MainActor in
