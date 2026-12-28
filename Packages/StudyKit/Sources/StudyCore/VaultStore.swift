@@ -160,7 +160,7 @@ public actor VaultStore {
             var content: DocumentContent
             var metadata = Data()
             if isMarkdown {
-                metadata = (try? Data(contentsOf: recordURL(path))) ?? Data()
+                metadata = try readableBytes(recordURL(path)) ?? Data()
                 content = metadata.isEmpty ? markdownWithoutMetadata(path) : try JSONDecoder().decode(DocumentContent.self, from: metadata)
                 guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
                 content.markdown = text
@@ -311,7 +311,7 @@ public actor VaultStore {
         var metadata = Data()
         var content: DocumentContent
         if markdown {
-            let record = try fileURL(".workspace/records/\(digest(Data(path.utf8))).json")
+            let record = try fileURL(".workspace/records/" + recordURL(path).lastPathComponent)
             switch try knowledgeRead(record, remaining: &remaining) {
             case .bytes(let bytes):
                 metadata = bytes
@@ -417,12 +417,17 @@ public actor VaultStore {
         if !fm.fileExists(atPath: url.path), isReservedCloudPath(url) { throw StudyError.staleRevision }
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let loaded = try coordinated(url, writing: true) { target in
+            var previous: LoadedDocument?
             if fm.fileExists(atPath: target.path) {
-                guard let expectedRevision, try loadUncoordinated(path).revision == expectedRevision else { throw StudyError.staleRevision }
+                previous = try loadUncoordinated(path)
+                guard let expectedRevision, previous?.revision == expectedRevision else { throw StudyError.staleRevision }
             } else if expectedRevision != nil { throw StudyError.staleRevision }
             if content.kind == .markdown {
                 var metadata = content; metadata.markdown = ""
-                try Data(content.markdown.utf8).write(to: target, options: .atomic)
+                // Ink and layout edits must not replace the user's plain text file.
+                if previous?.content.markdown.utf8.elementsEqual(content.markdown.utf8) != true {
+                    try Data(content.markdown.utf8).write(to: target, options: .atomic)
+                }
                 try encoder.encode(metadata).write(to: recordURL(path), options: .atomic)
             } else {
                 try fm.createDirectory(at: target, withIntermediateDirectories: true)
@@ -773,7 +778,7 @@ public actor VaultStore {
     private func loadUncoordinated(_ path: String) throws -> LoadedDocument {
         let url = try fileURL(path)
         let data = try Data(contentsOf: url.pathExtension == "md" ? url : url.appendingPathComponent("manifest.json"))
-        let metadata = url.pathExtension == "md" ? ((try? Data(contentsOf: recordURL(path))) ?? Data()) : Data()
+        let metadata = url.pathExtension == "md" ? (try readableBytes(recordURL(path)) ?? Data()) : Data()
         var content = url.pathExtension == "md" ? (metadata.isEmpty ? markdownWithoutMetadata(path) : try JSONDecoder().decode(DocumentContent.self, from: metadata)) : try JSONDecoder().decode(DocumentContent.self, from: data)
         if url.pathExtension == "md" {
             guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
@@ -784,10 +789,29 @@ public actor VaultStore {
         let needsRepair = url.pathExtension == "md" || !allowsDrawingRecovery ? false : repairMissingDrawingAssets(in: &content, package: url)
         return .init(content: content, revision: digest(data + metadata), needsRepair: needsRepair)
     }
-    func recordURL(_ path: String) -> URL { root.appendingPathComponent(".workspace/records/\(digest(Data(path.utf8))).json") }
+    // Foundation can enumerate a name in decomposed form even when it was
+    // created with composed characters (e.g. й or が). Look up older records
+    // in place, without forking their identity or downloading a placeholder.
+    func recordURL(_ path: String) -> URL {
+        func url(_ value: String) -> URL {
+            root.appendingPathComponent(".workspace/records/\(digest(Data(value.utf8))).json")
+        }
+        func exists(_ candidate: URL) -> Bool {
+            fm.fileExists(atPath: candidate.path) || isKnownCloudOnly(candidate)
+        }
+        let composed = path.precomposedStringWithCanonicalMapping
+        let canonical = url(composed)
+        let decomposed = path.decomposedStringWithCanonicalMapping
+        guard !composed.utf8.elementsEqual(decomposed.utf8), !exists(canonical) else { return canonical }
+        if !path.utf8.elementsEqual(composed.utf8), !path.utf8.elementsEqual(decomposed.utf8), exists(url(path)) {
+            return url(path)
+        }
+        let legacy = url(decomposed)
+        return exists(legacy) ? legacy : canonical
+    }
     func markdownWithoutMetadata(_ path: String) -> DocumentContent {
         var content = DocumentContent(kind: .markdown)
-        let bytes = Array(SHA256.hash(data: Data(path.utf8)))
+        let bytes = Array(SHA256.hash(data: Data(path.precomposedStringWithCanonicalMapping.utf8)))
         content.id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
         return content
     }

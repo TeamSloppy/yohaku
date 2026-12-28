@@ -481,7 +481,7 @@ public final class PencilSurfaceView: UIView, PKCanvasViewDelegate, PKToolPicker
     private static func tileKey(_ stroke: PKStroke) -> String {
         "\(Int(floor(stroke.renderBounds.midX / 1024))),\(Int(floor(stroke.renderBounds.midY / 1024)))"
     }
-    private static func sameInk(_ lhs: PKDrawing, _ rhs: PKDrawing) -> Bool {
+    public static func sameInk(_ lhs: PKDrawing, _ rhs: PKDrawing) -> Bool {
         guard lhs.strokes.count == rhs.strokes.count else { return false }
         // Equivalent ink can compare unequal as PKDrawing. Compare public
         // stroke data, including eraser masks, rather than archive identity.

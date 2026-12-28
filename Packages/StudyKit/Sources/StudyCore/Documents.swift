@@ -129,11 +129,38 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Organisation travels with the document, including when a folder is moved.
+/// A chapter is itself an editable document. An absent parent means unfiled.
+public struct NotePlacement: Codable, Equatable, Sendable {
+    public enum Tint: String, Codable, CaseIterable, Sendable {
+        case paper, honey, sky, matcha, violet, sakura
+    }
+
+    public var chapterNumber: Int?
+    public var parent: UUID?
+    public var group: String?
+    public var tint: Tint?
+    public var illustration: String?
+    public var links: [UUID] = []
+    public var compactOffset: CGSize?
+    public var regularOffset: CGSize?
+    public var createdAt: Date
+
+    public init(chapterNumber: Int? = nil, parent: UUID? = nil, createdAt: Date = Date()) {
+        self.chapterNumber = chapterNumber
+        self.parent = parent
+        self.createdAt = createdAt
+    }
+}
+
 public struct DocumentContent: Codable, Equatable, Sendable {
     public var schemaVersion = 1
     public var id = UUID()
     public var kind: DocumentKind
     public var markdown = ""
+    public var placement: NotePlacement?
+    /// Editable PencilKit strokes in the Markdown record, independent of the text.
+    public var handwriting: Data?
     public var pages: [CanvasPage]
     public var messages: [ChatMessage] = []
     public var appliedProposals: Set<UUID> = []
@@ -141,7 +168,7 @@ public struct DocumentContent: Codable, Equatable, Sendable {
         self.kind = kind; self.pages = kind == .markdown ? [] : [CanvasPage()]
     }
     public var contentRevision: String {
-        var copy = self; copy.messages = []; copy.appliedProposals = []
+        var copy = self; copy.messages = []; copy.appliedProposals = []; copy.placement = nil
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let data = (try? encoder.encode(copy)) ?? Data()
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()

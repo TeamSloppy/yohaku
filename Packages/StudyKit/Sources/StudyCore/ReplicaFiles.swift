@@ -146,7 +146,7 @@ extension VaultStore {
         }
     }
 
-    private func readableBytes(_ url: URL) throws -> Data? {
+    func readableBytes(_ url: URL) throws -> Data? {
         guard !SystemVaultCloudFileAccess.hasPlaceholder(for: url) else { throw StudyError.missingPage }
         guard fm.fileExists(atPath: url.path) else {
             guard !isKnownCloudOnly(url) else { throw StudyError.missingPage }

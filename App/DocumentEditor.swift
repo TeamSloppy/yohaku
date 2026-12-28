@@ -60,17 +60,27 @@ struct DocumentEditor: View {
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.08))
             }
             if session.content.kind == .markdown {
-                MarkdownEditor(session: session, sourceMode: sourceMode, cursor: tabIndex.map { workspace.tabs[$0].cursor } ?? 0,
-                               onSelection: { text, cursor in selectedText = text; if let i = tabIndex { workspace.tabs[i].cursor = cursor } },
-                               onLink: { workspace.openLink($0, source: session.path) }, entries: workspace.entries)
-                .padding(.horizontal, 20).background(Palette.surface)
+                Picker("Ввод", selection: $session.prefersHandwriting) {
+                    Text("Текст").tag(false)
+                    Text("От руки").tag(true)
+                }
+                .pickerStyle(.segmented).frame(maxWidth: 350).padding(.horizontal).padding(.vertical, 6)
+                .accessibilityIdentifier("note-input")
+                if session.prefersHandwriting {
+                    NoteHandwriting(session: session, drawWithFinger: $drawWithFinger)
+                } else {
+                    MarkdownEditor(session: session, sourceMode: sourceMode, cursor: tabIndex.map { workspace.tabs[$0].cursor } ?? 0,
+                                   onSelection: { text, cursor in selectedText = text; if let i = tabIndex { workspace.tabs[i].cursor = cursor } },
+                                   onLink: { workspace.openLink($0, source: session.path) }, entries: workspace.entries)
+                    .padding(.horizontal, 12).background(Palette.surface)
+                }
             } else if let page {
                 writingTools
                 canvasEditor(page)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if session.content.kind == .markdown {
+            if session.content.kind == .markdown && !session.prefersHandwriting {
                 editorToolbar.padding(16)
             }
         }

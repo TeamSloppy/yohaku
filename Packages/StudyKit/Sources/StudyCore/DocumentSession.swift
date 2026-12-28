@@ -6,6 +6,7 @@ import Observation
 public final class DocumentSession {
     public var path: String
     public private(set) var content: DocumentContent
+    public var prefersHandwriting: Bool
     public private(set) var revision: String
     public private(set) var isDirty = false
     public private(set) var isSaving = false
@@ -31,6 +32,7 @@ public final class DocumentSession {
 
     public init(path: String, loaded: LoadedDocument, store: VaultStore) {
         self.path = path; self.content = loaded.content; self.revision = loaded.revision; self.store = store
+        self.prefersHandwriting = loaded.content.handwriting != nil
         if loaded.needsRepair { isDirty = true; editVersion = 1; repairOnly = true }
     }
     public func edit(_ mutation: (inout DocumentContent) -> Void) {

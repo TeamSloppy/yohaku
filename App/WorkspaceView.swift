@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-enum StudyDestination: Hashable { case today, library, shelf, editor }
+enum StudyDestination: Hashable { case today, library, shelf, board, editor }
 
 struct WorkspaceView: View {
     @Bindable var workspace: WorkspaceModel
@@ -77,6 +77,7 @@ struct WorkspaceView: View {
         switch destination {
         case .editor: detail
         case .shelf: StudyShelf(workspace: workspace)
+        case .board: NoteBoardView(workspace: workspace).id(workspace.root)
         case .library where studyPath.first != .library: FlashcardsView(workspace: workspace)
         case .today, .library: studyRoot(destination)
         }
@@ -397,6 +398,14 @@ struct WorkspaceView: View {
                     .padding(.top, 2)
                     .accessibilityLabel("Словарь")
                     .accessibilityIdentifier("open-flashcards")
+                    Button { studyPath = [.board] } label: {
+                        Label("Карта записей", systemImage: "point.3.connected.trianglepath.dotted")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .padding(.horizontal, 12).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Palette.accent)
+                    .padding(.horizontal, 16).accessibilityIdentifier("open-note-board")
                     HStack { Text("МОИ ЗАМЕТКИ").font(.caption2.weight(.semibold)).tracking(1.2); Spacer(); Menu { creationMenu(folder: "") } label: { Image(systemName: "plus") } }
                         .foregroundStyle(.secondary).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
                         .dropDestination(for: String.self) { paths, _ in
@@ -549,7 +558,7 @@ struct WorkspaceView: View {
         }.joined(separator: ", ")
     }
     private func showEditor() {
-        if horizontalSizeClass == .compact && !usesIPadSidePanel {
+        if studyPath.contains(.board) || (horizontalSizeClass == .compact && !usesIPadSidePanel) {
             if studyPath.last != .editor { studyPath.append(.editor) }
         } else {
             studyPath = []

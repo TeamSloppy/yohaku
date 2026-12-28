@@ -54,6 +54,9 @@ struct StudyShelf: View {
 
     @ViewBuilder private var actions: some View {
         Section {
+            NavigationLink(value: StudyDestination.board) {
+                Label("Карта записей", systemImage: "point.3.connected.trianglepath.dotted")
+            }.accessibilityIdentifier("shelf-board")
             Button("Добавить книгу PDF", systemImage: "book.closed") { choosingBook = true }
                 .accessibilityIdentifier("shelf-import-book")
             if workspace.flashcards.cards.contains(where: { $0.phrasePractice == nil }) {

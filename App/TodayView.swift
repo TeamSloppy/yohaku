@@ -280,9 +280,17 @@ struct TodayView: View {
                     .buttonStyle(VocabularyButtonStyle(color: .purple, filled: false))
                     .accessibilityIdentifier("today-generate")
             }
-            Button("Все записи", systemImage: "folder.fill") { dismiss() }
-                .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 36)
-                .accessibilityIdentifier("today-source")
+            actions {
+                NavigationLink(value: StudyDestination.board) {
+                    Label("Карта записей", systemImage: "point.3.connected.trianglepath.dotted")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityIdentifier("today-board")
+                Button("Все записи", systemImage: "folder.fill") { dismiss() }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("today-source")
+            }
+            .font(.subheadline.bold())
         }
     }
 

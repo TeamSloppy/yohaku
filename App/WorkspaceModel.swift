@@ -1360,7 +1360,7 @@ struct DocumentTab: Codable, Identifiable, Equatable {
             sourceNavigation = nil
         }
     }
-    private func load(_ path: String) async throws {
+    func load(_ path: String) async throws {
         guard let store, sessions[path] == nil else { return }
         if let replica {
             if !(try await store.hasReplicaFile(path)) {
@@ -1552,6 +1552,14 @@ struct DocumentTab: Codable, Identifiable, Equatable {
     }
     private func seed() async throws {
         guard let store else { return }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--ui-testing"),
+           ProcessInfo.processInfo.arguments.contains("--note-board-fixture") {
+            try await seedBoardFixture(store)
+            await refresh()
+            return
+        }
+        #endif
         try await store.createFolder("日本語")
         var notebook = try await store.create("日本語/Практика.studycanvas", kind: .notebook)
         notebook.content.pages[0].paper.pattern = .japanese; notebook.content.pages[0].paper.spacing = 42
